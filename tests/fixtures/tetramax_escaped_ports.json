@@ -1,0 +1,89 @@
+{
+  "design": "module top ( \\1_pad , \\2_pad , \\3_pad , \\4_pad , \\5_pad , \\6_pad , \\7_pad ,\n\\24_pad , \\25_pad , \\26_pad , \\27_pad  );\ninput \\1_pad , \\2_pad , \\3_pad , \\4_pad , \\5_pad , \\6_pad , \\7_pad ;\noutput \\24_pad , \\25_pad , \\26_pad , \\27_pad ;\nwire   n11, n12, n13, n14, n15;\nMAJIxp5_ASAP7_75t_R U13 ( .A(\\4_pad ), .B(\\1_pad ), .C(\\7_pad ), .Y(n14) );\nINVxp33_ASAP7_75t_R U14 ( .A(n14), .Y(n11) );\nMAJIxp5_ASAP7_75t_R U15 ( .A(\\3_pad ), .B(\\6_pad ), .C(n11), .Y(n13) );\nINVxp33_ASAP7_75t_R U16 ( .A(n13), .Y(n12) );\nMAJx2_ASAP7_75t_R U17 ( .A(n12), .B(\\5_pad ), .C(\\2_pad ), .Y(\\24_pad ) );\nFAx1_ASAP7_75t_R U18 ( .A(\\5_pad ), .B(\\2_pad ), .CI(n13), .SN(\\25_pad ) );\nFAx1_ASAP7_75t_R U19 ( .A(\\3_pad ), .B(\\6_pad ), .CI(n14), .SN(\\26_pad ) );\nINVxp33_ASAP7_75t_R U20 ( .A(\\7_pad ), .Y(n15) );\nFAx1_ASAP7_75t_R U21 ( .A(\\4_pad ), .B(\\1_pad ), .CI(n15), .SN(\\27_pad ) );\nendmodule",
+  "cases": [
+    {
+      "bits": "0101001",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "0001010",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "0111110",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "1010110",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "0001110",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "1011110",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "0001011",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "1101011",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "1111111",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "0101111",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "1001001",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "0111011",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "1011010",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "1001000",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "1101110",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "0011000",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "0101000",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "0111100",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "0001000",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "1001100",
+      "fault": "sa0 \\4_pad"
+    },
+    {
+      "bits": "1001010",
+      "fault": "sa0 \\4_pad"
+    }
+  ]
+}

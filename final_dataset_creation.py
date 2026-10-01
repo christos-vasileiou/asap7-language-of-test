@@ -40,7 +40,7 @@ from pattern_mapping import MAPPING_VERSION, read_pattern_mapping
 from fault_claims import verified_fault_claims
 
 
-def process(x, base_prompt_dict, optimized_netlist, module_name, tetramax_folder, gate_func, pattern_mapping):
+def process(x, base_prompt_dict, optimized_netlist, module_name, tetramax_folder, gate_func, pattern_mapping, tetramax_detected=None):
   """
   Process a single pattern row to generate test vector data for detected faults.
   
@@ -56,17 +56,21 @@ def process(x, base_prompt_dict, optimized_netlist, module_name, tetramax_folder
 
   detected_file_path = tetramax_folder / module_name / "simulation/bad" / f"machine_detected_faults_{vector_idx}.csv"
   
-  if not detected_file_path.exists():
+  if tetramax_detected is not None:
+    # Native TetraMAX net-stem DS faults (tetramax_batch); replaces translated reports.
+    detected_faults = tetramax_detected[int(vector_idx)]
+  elif not detected_file_path.exists():
     raise FileNotFoundError(detected_file_path)
-  detected_faults = []
-  for line in detected_file_path.read_text().splitlines():
-    if not line.strip():
-      continue
-    fields = line.split(None, 2)
-    if len(fields) != 3 or fields[0] not in ('sa0', 'sa1'):
-      raise ValueError(f"Malformed fault record in {detected_file_path}: {line}")
-    if fields[1] == 'DS':
-      detected_faults.append((fields[0], fields[2].strip()))
+  else:
+    detected_faults = []
+    for line in detected_file_path.read_text().splitlines():
+      if not line.strip():
+        continue
+      fields = line.split(None, 2)
+      if len(fields) != 3 or fields[0] not in ('sa0', 'sa1'):
+        raise ValueError(f"Malformed fault record in {detected_file_path}: {line}")
+      if fields[1] == 'DS':
+        detected_faults.append((fields[0], fields[2].strip()))
   
   contents = []
   for stuck_at, faulty_net in dict.fromkeys(detected_faults):
@@ -79,6 +83,8 @@ def process(x, base_prompt_dict, optimized_netlist, module_name, tetramax_folder
     if good != expected_output_nets_and_vector:
       raise ValueError(f"{module_name} pattern {vector_idx}: STIL outputs disagree with custom simulation")
     if not (outputs['Good Machine'] != outputs['Bad Machine']).any():
+      if tetramax_detected is not None:
+        continue  # Both verifiers must agree; drop only this (pattern, fault) row.
       raise ValueError(f"{module_name} pattern {vector_idx} {fault}: reported DS fault is not detected by custom simulation")
 
     # TetraMax and ATPG report faults that happen before the faulty net. 
@@ -153,7 +159,7 @@ def process(x, base_prompt_dict, optimized_netlist, module_name, tetramax_folder
   return contents
 
 
-def process_per_row(row, tetramax_folder, gate_func, decl_re: re.compile, name_re: re.compile):
+def process_per_row(row, tetramax_folder, gate_func, decl_re: re.compile, name_re: re.compile, tetramax_detected=None):
   """
   Process a single row from the dataset CSV.
   
@@ -198,6 +204,7 @@ def process_per_row(row, tetramax_folder, gate_func, decl_re: re.compile, name_r
     tetramax_folder=Path(tetramax_folder),
     gate_func=gate_func,
     pattern_mapping=pattern_mapping,
+    tetramax_detected=tetramax_detected,
   )
   
   # Use explode to flatten list of lists, then reset index
@@ -251,6 +258,11 @@ if __name__ == '__main__':
   parser.add_argument('--seed', type=int, default=20260910)
   parser.add_argument('--workers', type=int, default=4)
   parser.add_argument('--quarantine_invalid_circuits', action='store_true', help="Exclude and report an entire circuit if any label fails validation")
+  parser.add_argument('--v3_stage', choices=['circuits', 'assemble'], help="TetraMAX+fast_fault_sim verified build (dataset_v3.py)")
+  parser.add_argument('--shard', type=int, default=0)
+  parser.add_argument('--num_shards', type=int, default=1)
+  parser.add_argument('--validation_fraction', type=float, default=0.05)
+  parser.add_argument('--test_fraction', type=float, default=0.10)
   args = parser.parse_args()
   if args.workers < 1:
     parser.error('--workers must be positive')
@@ -374,6 +386,14 @@ if __name__ == '__main__':
       get_compiled_func(gate_type, port, gate_func)
   print(f"Pre-compiled {len(_compiled_gate_cache)} gate functions")
   
+  if args.v3_stage:
+    import dataset_v3
+    if args.v3_stage == 'circuits':
+      dataset_v3.build_shard(args, gate_func, decl_re, name_re)
+    else:
+      dataset_v3.assemble(args)
+    raise SystemExit(0)
+
   from repaired_dataset import build_dataset
   build_dataset(args, gate_func, decl_re, name_re)
   print("Build complete. No data uploaded; review the manifest before publishing.")

@@ -179,6 +179,46 @@ def test_native_unknown_outputs_are_masked(native):
     assert result['values']['z']==['x','x']
 
 
+@pytest.mark.parametrize('input_name', [r'\1_pad', r'\port.dot', r'\port[2]'])
+def test_native_escaped_ports_use_stil_names_and_preserve_result_keys(native, input_name):
+    design = f'module design(input {input_name} , output \\24_pad ); BUF U0(.A({input_name} ),.Y(\\24_pad )); endmodule'
+    for bit in (0, 1):
+        result = native(design, {input_name:bit}, {r'\24_pad':0}, 'sa0 '+input_name)
+        assert result['detected'] == bool(bit)
+        assert result['values'][input_name] == [bit, 0]
+        assert result['values'][r'\24_pad'] == [bit, 0]
+        assert result['inputs'] == {input_name:bit}
+        assert result['outputs'] == [r'\24_pad']
+
+
+def test_native_recorded_escaped_pad_port_failures(monkeypatch):
+    import json
+    from tetramax_backend import SimulationNetlist
+    monkeypatch.delenv('CELL_LIBS_VERILOG', raising=False)
+    monkeypatch.delenv('TMAX_SERVER_URL', raising=False)
+    monkeypatch.delenv('TMAX_SERVER_FILE', raising=False)
+    fixture = json.loads((Path(__file__).parent/'fixtures/tetramax_escaped_ports.json').read_text())
+    design = fixture['design']
+    model = SimulationNetlist(design)
+    # Native reference with ordinary identifiers, preserving the same circuit.
+    renamed = {name:'pad_'+name[1:] for name in model.input_nets+model.output_nets}
+    reference_design = design
+    for original, replacement in renamed.items():
+        reference_design = reference_design.replace(original+' ', replacement+' ')
+    for case in fixture['cases']:
+        inputs = dict(zip(model.input_nets, map(int, case['bits'])))
+        outputs = dict.fromkeys(model.output_nets, 0)
+        result = simulate(make_request(design, inputs, outputs, case['fault']))
+        stuck, target = case['fault'].split()
+        reference = simulate(make_request(reference_design,
+            {renamed[n]:v for n,v in inputs.items()}, {renamed[n]:0 for n in outputs},
+            stuck+' '+renamed[target]))
+        assert result['native_fault'].removeprefix('\\') == target[1:]
+        assert result['fault_status'] == reference['fault_status']
+        assert result['values'] == {next((n for n,r in renamed.items() if r==key), key):value
+                                    for key,value in reference['values'].items()}
+
+
 def test_repaired_dataset_with_bundled_asap7(monkeypatch):
     import json
     import pyarrow.parquet as pq

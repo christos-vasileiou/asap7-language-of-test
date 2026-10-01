@@ -158,3 +158,43 @@ Verification includes 17 preprocessing tests, 39 training-related tests, a CPU
 SFT smoke run with evaluation at steps zero and one and best-checkpoint loading,
 and a launcher dry run. The production SFT job and any Hub publication remain
 unlaunched; the new SFT configuration points directly at the local repaired build.
+
+## v3: TetraMAX + fast_fault_sim verification, difficulty, train/validation/test
+
+`dataset_v3.py` (published as `chrivasileiou/asap7-language-of-test-v3`) no longer
+trusts the translated `machine_detected_faults_<i>.csv` reports. For each circuit,
+`tetramax_batch.py` / `scripts/tmax_stem_fault_sim.tcl` loads all STIL patterns in
+one TetraMAX session, requires the good machine to match every STIL output, and
+fault-simulates each pattern against sa0/sa1 on every declared net stem (its
+unique native driver). Each `DS` stem fault is re-simulated by `fast_fault_sim`;
+a disagreement drops that row only (circuit-level label errors still reject the
+circuit). Each row gets `difficulty` (easy/medium/hard/very_hard/
+random_never_detects) from `libatpgllm/scripts/eval/fault_difficulty.py`
+(exhaustive for <=16 PIs, else 65,536 random vectors). `split_sweetspot.py`
+chooses the circuit-disjoint split fractions; `upload_v3.py` publishes.
+
+Build result: 3,248/3,388 circuits (v1: 2,247), 3,107,516 rows; 8,154 of
+3,115,670 TetraMAX detections (all `sa0` on constant tie nets in the checked
+cases) were not confirmed by `fast_fault_sim`. Grouping also joins
+name-independent structural duplicates (`structure_id`, a WL hash from
+`split_overlap.py`): 1,241 groups. Split: 70/7.5/22.5% of groups =
+2,392,989 / 174,461 / 540,066 rows. `split_overlap.py` measures 0% of
+validation/test problems and netlists in train (exact and structural).
+
+```bash
+D=$PWD/data/freeset   # v3_source/ holds the source CSV and per-circuit simulation.stil
+common=(--sim_config data_preprocessing/sim_config.json --seed 20260929
+        --csv_dataset $D/v3_source/dataset.freeset.asap7sc7p5t_28.rvt.tt.csv
+        --tetramax_folder $D/v3_source/out --output_dir $D/dataset.freeset.asap7sc7p5t_28.rvt.tt.v3)
+export DATA_PATH=$D DATASET=v3_source LIBRARY=asap7sc7p5t_28 LIB_VARIANT=RVT PVT_CORNER=TT
+python data_preprocessing/final_dataset_creation.py "${common[@]}" --workers 16 --v3_stage circuits
+python data_preprocessing/split_sweetspot.py $D/dataset.freeset.asap7sc7p5t_28.rvt.tt.v3
+python data_preprocessing/final_dataset_creation.py "${common[@]}" --v3_stage assemble \
+  --validation_fraction 0.075 --test_fraction 0.225
+python data_preprocessing/split_overlap.py $D/dataset.freeset.asap7sc7p5t_28.rvt.tt.v3
+python data_preprocessing/upload_v3.py $D/dataset.freeset.asap7sc7p5t_28.rvt.tt.v3 --staging NEW_DIR
+```
+
+The v1 SFT loader treats losing a whole held-out circuit to its prompt-length
+filter as an error; v3 validation/test span all circuit sizes, so that check needs
+relaxing before SFT consumes v3.

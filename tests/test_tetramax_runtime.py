@@ -43,6 +43,17 @@ def test_metadata_and_vectors():
     assert first == second  # Model output claims never determine simulation.
 
 
+def test_stil_preserves_single_literal_backslash_in_port_names(tmp_path):
+    from tetramax_stil import write_vector_stil
+    path = tmp_path/'vector.stil'
+    write_vector_stil(path, [r'\1_pad'], {r'\1_pad':1}, [r'\24_pad'])
+    text = path.read_text()
+    assert r'"\1_pad" In;' in text
+    assert r'"\24_pad" Out;' in text
+    assert r'"\\1_pad"' not in text
+    assert "\"_pi\" = '" + r'"\1_pad"' + "';" in text
+
+
 def test_escaped_literal_is_distinct_from_bus_bit():
     design = (Path(__file__).parent/'fixtures/tetramax_neuron_ram.v').read_text()
     model = backend.SimulationNetlist(design)
@@ -183,6 +194,20 @@ def test_tcl_error_survives_service_exception(pool, monkeypatch):
         backend._run(request, backend.SimulationNetlist(DESIGN), 'test-tmax', [], 'test-version', 'test-key', None)
     assert 'diagnostics:' in str(caught.value)
     assert next((pool/'runs').glob('request_*/stderr.log')).read_text() == 'simulator error'
+
+
+def test_empty_tcl_error_preserves_native_stdout_diagnostic(pool, monkeypatch):
+    request = backend.make_request(DESIGN, {'a':1,'b':1}, {'y':0,'z':0}, 'sa0 n')
+    diagnostic = 'Error: unresolved reference (Signal "1_pad" was not found in netlist). (V5-1)'
+    def fail(command, *, env, cwd, cancel):
+        (Path(cwd)/'error.txt').write_text('\n')
+        raise subprocess.CalledProcessError(1, command, output='build log\n'+diagnostic,
+                                            stderr='TMAX_REQUEST_ERROR: \n')
+    monkeypatch.setattr(backend, 'run_tmax_subprocess', fail)
+    with pytest.raises(seats.SimulationError) as caught:
+        backend._run(request, backend.SimulationNetlist(DESIGN), 'test-tmax', [], 'test-version', 'test-key', None)
+    assert diagnostic in str(caught.value)
+    assert 'diagnostics:' in str(caught.value)
 
 
 def test_supervised_exit_timeout_cancel(pool):

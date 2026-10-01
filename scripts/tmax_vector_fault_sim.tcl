@@ -125,7 +125,9 @@ if {[catch {
     } else { error "No unique native driver for requested $fault_kind fault $fault_net" }
     set_faults -model stuck -report uncollapsed
     remove_faults -all
-    add_faults $fault_pin -stuck $stuck_at
+    # add_faults parses its locations as a Tcl list. Protect literal escapes
+    # such as \1_pad from a second round of backslash/octal substitution.
+    add_faults [list $fault_pin] -stuck $stuck_at
     if {[sizeof_collection [get_faults -all]] != 1} { error "Expected exactly one target fault" }
     # Pin-data resimulation ignores the model's claimed output values. It also
     # provides good outputs used to replace the initial H observation placeholders.

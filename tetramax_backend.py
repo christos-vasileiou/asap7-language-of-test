@@ -369,6 +369,7 @@ def _run(request, model, binary, libraries, version, key, cancel):
             (run/'stdout.log').write_text(exc.stdout or '')
             (run/'stderr.log').write_text(exc.stderr or '')
         detail = str(exc)
+        message = ''
         try:
             # Include Tcl's cause in the service response, not just exit status.
             message = (run/'error.txt').read_text().strip()
@@ -376,6 +377,18 @@ def _run(request, model, binary, libraries, version, key, cancel):
                 detail = message[:2000]
         except OSError:
             pass
+        if not message:
+            # Some native commands print their cause but raise an empty Tcl
+            # error. Surface those diagnostics instead of only the exit code.
+            errors = []
+            for filename in ('stdout.log', 'stderr.log'):
+                try:
+                    errors.extend(line.strip() for line in (run/filename).read_text().splitlines()
+                                  if re.match(r'^\s*Error:', line))
+                except OSError:
+                    pass
+            if errors:
+                detail = '\n'.join(errors)[:2000]
         raise SimulationError(f'TetraMAX request failed; diagnostics: {run}: {detail}') from exc
     except SimulationError as exc:
         raise type(exc)(f'{exc}; diagnostics: {run}') from exc

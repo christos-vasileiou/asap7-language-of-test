@@ -7,7 +7,9 @@ from typing import Mapping, Sequence
 def _stil_quote(name: str) -> str:
     if any(c in name for c in "\n\r\x00"):
         raise ValueError("Invalid STIL signal name")
-    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    # The O-2018 reader matches escaped Verilog ports with one literal leading
+    # backslash. JSON/Python-style doubling changes the signal's name.
+    return '"' + name.replace('"', '\\"') + '"'
 
 
 def pi_bit_string(pi_order: Sequence[str], values: Mapping[str, int]) -> str:

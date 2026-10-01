@@ -49,7 +49,10 @@ def group_circuits(records):
         return i
     seen = {}
     for i, record in enumerate(records):
-        for key in (('module', record['module_name']), ('netlist', record['netlist_id'])):
+        keys = [('module', record['module_name']), ('netlist', record['netlist_id'])]
+        if record.get('structure_id'):  # Name-independent structure (v3 builds).
+            keys.append(('structure', record['structure_id']))
+        for key in keys:
             if key in seen:
                 parent[root(i)] = root(seen[key])
             seen[key] = i
@@ -94,16 +97,17 @@ def audit_dataset(directory, *, require_verified_fault_claims=True):
     if require_verified_fault_claims and manifest.get('fault_claims_version') != 'verified-net-faults-v1':
         raise ValueError('Additional detected-fault claims have not been verified')
     expected = {r['source_module_name']: r for r in manifest['circuits'] if r.get('rows', 0)}
+    splits = manifest.get('splits', ['train', 'validation'])
     memberships = {split: {'circuit_id': set(), 'netlist_id': set(), 'module_name': set()}
-                   for split in ('train', 'validation')}
-    counts = {'train': 0, 'validation': 0}
+                   for split in splits}
+    counts = dict.fromkeys(splits, 0)
     source_counts = {}
     actual_paths = {str(p.relative_to(directory)) for split in memberships for p in (directory / split).glob('*.parquet')}
     if actual_paths != set(manifest['shards']):
         raise ValueError('Parquet file list differs from manifest')
     for relative, metadata in manifest['shards'].items():
         path = directory / relative
-        if path.resolve().parent not in ((directory / 'train').resolve(), (directory / 'validation').resolve()):
+        if path.resolve().parent not in {(directory / split).resolve() for split in splits}:
             raise ValueError('Invalid shard path in manifest')
         if file_digest(path) != metadata['sha256']:
             raise ValueError(f'Shard checksum mismatch: {relative}')
@@ -122,9 +126,11 @@ def audit_dataset(directory, *, require_verified_fault_claims=True):
                 memberships[split][key].add(row[key])
     if source_counts != {name: r['rows'] for name, r in expected.items()}:
         raise ValueError('Circuit row counts differ from manifest')
-    for key in memberships['train']:
-        if memberships['train'][key] & memberships['validation'][key]:
-            raise ValueError(f'Train/validation leakage: {key}')
+    for i, first in enumerate(splits):
+        for second in splits[i + 1:]:
+            for key in memberships[first]:
+                if memberships[first][key] & memberships[second][key]:
+                    raise ValueError(f'{first}/{second} leakage: {key}')
     if counts != manifest['row_counts'] or not all(counts.values()):
         raise ValueError('Empty split or incorrect row counts')
     return manifest
