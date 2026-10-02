@@ -2,13 +2,14 @@
 
 STIL group order describes the bit strings; Verilog declaration order does not.
 This is deliberately not a general STIL interpreter. Unsupported constructs,
-unknown bits, missing signals and mismatched pattern indices are errors.
+missing signals and mismatched pattern indices are errors. Don't-care bits
+(X-fill ATPG: PI 'N', PO 'X') are 'X' in bit strings and 'x' in vectors.
 """
 from dataclasses import dataclass
 import re
 
 
-MAPPING_VERSION = "stil-signal-groups-v1"
+MAPPING_VERSION = "stil-signal-groups-v2"
 _QUOTED = r'"(?:\\.|[^"\\])*"'
 
 
@@ -32,13 +33,13 @@ class PatternMapping:
             ("PI", input_bits, self.inputs, input_nets),
             ("PO", output_bits, self.outputs, output_nets),
         ):
-            if len(bits) != len(group) or set(bits) - {"0", "1"}:
-                raise ValueError(f"Pattern {index}: invalid {kind} width or nonbinary bits")
+            if len(bits) != len(group) or set(bits) - {"0", "1", "X"}:
+                raise ValueError(f"Pattern {index}: invalid {kind} width or bits")
             if len(ports) != len(set(ports)) or set(ports) != set(group):
                 raise ValueError(f"{kind} STIL/Verilog ports differ: "
                                  f"missing={sorted(set(ports)-set(group))}, "
                                  f"extra={sorted(set(group)-set(ports))}")
-            values = dict(zip(group, map(int, bits), strict=True))
+            values = dict(zip(group, (int(b) if b != "X" else "x" for b in bits), strict=True))
             # Preserve the simulator's canonical serialization order AFTER mapping.
             mapped.append({port: values[port] for port in ports})
         return tuple(mapped)
@@ -72,10 +73,11 @@ def read_pattern_mapping(text):
         index = int(label)
         if index in patterns:
             raise ValueError(f"Duplicate pattern index {index}")
-        match = re.fullmatch(r'\s*"_pi"\s*=\s*([01\s]+);\s*"_po"\s*=\s*([HL\s]+);\s*', body)
+        match = re.fullmatch(r'\s*"_pi"\s*=\s*([01N\s]+);\s*"_po"\s*=\s*([HLX\s]+);\s*', body)
         if not match:
-            raise ValueError(f"Pattern {index}: unsupported capture or nonbinary waveform")
+            raise ValueError(f"Pattern {index}: unsupported capture or waveform")
         pi, po = (re.sub(r'\s+', '', bits) for bits in match.groups())
+        pi = pi.replace("N", "X")
         po = po.translate(str.maketrans("HL", "10"))
         if len(pi) != len(inputs) or len(po) != len(outputs):
             raise ValueError(f"Pattern {index}: STIL vector/group width mismatch")

@@ -3,6 +3,7 @@
 #   jid=$(sbatch --parsable --array=0-$((NUM_SHARDS-1)) run_dataset_v3.sh circuits)
 #   sbatch --dependency=afterok:$jid run_dataset_v3.sh assemble
 # Total TetraMAX processes = array tasks running at once x WORKERS; keep it within the license seats.
+# X-fill (don't-care) build: see x_fill_source.py, then set CSV_DATASET, TETRAMAX_FOLDER and a new OUTPUT_DIR.
 #SBATCH --job-name=atpg_v3
 #SBATCH --partition=normal
 #SBATCH --nodes=1
@@ -16,6 +17,7 @@ export DATA_PATH=/work/cxv200006/transformers_atpg/data DATASET=freeset LIBRARY=
 export TMAX_BIN=${TMAX_BIN:-$HOME/tmax_vO-2018.06-SP1/bin/tmax} OMP_NUM_THREADS=1
 OUTPUT_DIR=${OUTPUT_DIR:-$DATA_PATH/freeset/dataset.freeset.asap7sc7p5t_28.rvt.tt.v3}
 args=(--sim_config sim_config.json --output_dir "$OUTPUT_DIR" --seed 20260929 --workers "${WORKERS:-4}"
+      ${CSV_DATASET:+--csv_dataset "$CSV_DATASET"} ${TETRAMAX_FOLDER:+--tetramax_folder "$TETRAMAX_FOLDER"}
       --num_shards "${NUM_SHARDS:-4}" --shard "${SLURM_ARRAY_TASK_ID:-0}"
       --validation_fraction "${VALIDATION_FRACTION:-0.05}" --test_fraction "${TEST_FRACTION:-0.10}")
 /work/cxv200006/myenv/bin/python final_dataset_creation.py "${args[@]}" --v3_stage "$1"

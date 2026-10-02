@@ -261,3 +261,24 @@ def test_native_remote_tool_service(native, monkeypatch):
         service.communicate(timeout=12)
     assert service.returncode==0
     assert not endpoint.exists()
+
+
+def test_batch_native_values_with_tie_cell_and_dont_care(native, tmp_path, monkeypatch):
+    from tetramax_batch import detected_stem_faults
+    from tetramax_stil import write_vector_stil
+    lib = tmp_path / 'tie_cells.v'
+    lib.write_text(CELLS + 'module TIEHI(output H); buf g(H, 1\'b1); endmodule\n')
+    monkeypatch.setenv('CELL_LIBS_VERILOG', str(lib))
+    design = ('module design(a, b, y, z, t); input a, b; output y, z, t; wire n, \\*Logic1* ;\n'
+              'AND2 U1(.Y(n),.A(a),.B(b)); BUF U2(.Y(y),.A(n)); INV U3(.Y(z),.A(n));\n'
+              'TIEHI U4(.H(\\*Logic1* )); assign t = \\*Logic1* ;\nendmodule')
+    path = tmp_path / 'x.stil'
+    write_vector_stil(path, ['a', 'b'], {'a': 0, 'b': 0}, ['y', 'z', 't'], {'y': 0, 'z': 1, 't': 1})
+    stil = path.read_text().replace('"_pi"=00;', '"_pi"=0N;')  # b is a don't-care: AND(0, X) = 0.
+    detected, _, snapshots = detected_stem_faults(design, stil, 1)
+    assert ('sa0', '\\*Logic1*') in detected[0] and ('sa1', 'n') in detected[0]
+    assert ('sa1', 'a') not in detected[0]  # Only reaches y as AND(1, X) = X.
+    tie = snapshots[(0, 'sa0', '\\*Logic1*')]
+    assert tie['\\*Logic1*'] == tie['t'] == (1, 0)
+    assert tie['b'] == ('x', 'x') and tie['y'] == (0, 0)
+    assert snapshots[(0, 'sa1', 'n')]['y'] == (0, 1)

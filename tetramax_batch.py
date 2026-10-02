@@ -30,8 +30,32 @@ def parse_uncollapsed(text):
     return classes
 
 
+def parse_values(text, names):
+    """values.tsv -> {(pattern, stuck, canonical stem pin): {declared net: (good, bad)}}; X -> 'x'."""
+    blocks, current = {}, None
+    for line in text.splitlines():
+        fields = line.split('\t')
+        if fields[0] == '#':
+            current = blocks.setdefault((int(fields[1]), f'sa{fields[2]}', canonical(fields[3])), {})
+            continue
+        net, good, bad = fields
+        if current is None or not {good, bad} <= {'0', '1', 'X'}:
+            raise ValueError(f'Malformed TetraMAX value line: {line}')
+        if canonical(net) not in names:
+            continue  # Cell-internal or undeclared native net.
+        pair = tuple(int(v) if v != 'X' else 'x' for v in (good, bad))
+        net = names[canonical(net)]
+        if current.setdefault(net, pair) != pair:
+            raise ValueError(f'Conflicting TetraMAX values for {net}')
+    return blocks
+
+
 def detected_stem_faults(netlist, stil_text, pattern_count, timeout=1800):
-    """Return ({pattern: [(stuck, net), ...]}, number of stem faults simulated)."""
+    """Return ({pattern: [(stuck, net), ...]}, number of stem faults simulated, snapshots).
+
+    snapshots[(pattern, stuck, net)] = {declared net: (good, bad)} from TetraMAX pin data
+    (set_pindata -fault_sim_results) for every detected stem fault.
+    """
     model = SimulationNetlist(netlist)
     if any(model.native_names[n] != n for n in model.input_nets + model.output_nets):
         raise ValueError('Renamed escaped ports are unsupported by the batch STIL flow')
@@ -65,7 +89,9 @@ def detected_stem_faults(netlist, stil_text, pattern_count, timeout=1800):
         drivers = dict(line.split('\t', 1) for line in (run / 'drivers.tsv').read_text().splitlines())
         stems = {n: canonical(drivers[canonical(model.native_names[n])]) for n in model.all_nets
                  if canonical(model.native_names[n]) in drivers}
-        detected = {}
+        names = {canonical(model.native_names[n]): n for n in model.all_nets}
+        blocks = parse_values((run / 'values.tsv').read_text(), names)
+        detected, snapshots = {}, {}
         for k in range(pattern_count):
             if 'Fault simulation completed: #patterns=1,' not in (run / f'fault_simulation_{k}.log').read_text():
                 raise RuntimeError(f'TetraMAX fault simulation incomplete for pattern {k}')
@@ -77,4 +103,7 @@ def detected_stem_faults(netlist, stil_text, pattern_count, timeout=1800):
                         raise RuntimeError(f'No TetraMAX status for {stuck} stem {pin} ({net})')
                     if classes[(stuck, pin)] == 'DS':
                         detected[k].append((stuck, net))
-        return detected, 2 * len(stems)
+                        if (k, stuck, pin) not in blocks:
+                            raise RuntimeError(f'No TetraMAX values for pattern {k} {stuck} {net}')
+                        snapshots[(k, stuck, net)] = blocks[(k, stuck, pin)]
+        return detected, 2 * len(stems), snapshots

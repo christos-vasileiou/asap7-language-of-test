@@ -34,13 +34,32 @@ from fault_sim import (
   get_compiled_func,
   OptimizedNetlist,
   fast_fault_sim,
+  compute_backtrack_path,
 )
 from df_format import df_to_json, df_to_compact_markdown
 from pattern_mapping import MAPPING_VERSION, read_pattern_mapping
 from fault_claims import verified_fault_claims
 
 
-def process(x, base_prompt_dict, optimized_netlist, module_name, tetramax_folder, gate_func, pattern_mapping, tetramax_detected=None):
+def native_snapshot(values, faulty_net, optimized_netlist):
+  """TetraMAX good/bad net values as the snapshot table: PIs, internal nets (topological), POs."""
+  inputs = {net: i for i, net in enumerate(optimized_netlist.input_nets)}
+  outputs = {net: i for i, net in enumerate(optimized_netlist.output_nets)}
+  rank = {instruction[1]: i for i, instruction in enumerate(optimized_netlist.instructions)}
+  def order(net):  # Undriven-by-instruction nets (tie cells) are sources: first among internal nets.
+    return (0, inputs[net], '') if net in inputs else (2, outputs[net], '') if net in outputs else (1, rank.get(net, -1), net)
+  nets = sorted(values, key=order)
+  snapshot = pd.DataFrame([values[net] for net in nets], index=nets, columns=['Good Machine', 'Bad Machine'])
+  path = {faulty_net} | {net for net, (good, bad) in values.items() if 'x' not in (good, bad) and good != bad}
+  snapshot['PIs'] = snapshot.index.isin(list(inputs))
+  snapshot['POs'] = snapshot.index.isin(list(outputs))
+  snapshot['Fault Propagation Path'] = snapshot.index.isin(list(path))
+  snapshot['Backtrack Sensitizing Inputs'] = snapshot.index.isin(
+    compute_backtrack_path(path, optimized_netlist.net_dependencies, set(inputs)))
+  return snapshot
+
+
+def process(x, base_prompt_dict, optimized_netlist, module_name, tetramax_folder, gate_func, pattern_mapping, tetramax_detected=None, tetramax_values=None):
   """
   Process a single pattern row to generate test vector data for detected faults.
   
@@ -75,14 +94,22 @@ def process(x, base_prompt_dict, optimized_netlist, module_name, tetramax_folder
   contents = []
   for stuck_at, faulty_net in dict.fromkeys(detected_faults):
     fault = f'{stuck_at} {faulty_net}'
-    snapshot = fast_fault_sim(input_nets_and_vector, expected_output_nets_and_vector, fault, optimized_netlist=optimized_netlist, gate_func=gate_func)
+    if tetramax_values is not None:
+      # Native TetraMAX pin data (tetramax_batch); fast_fault_sim is not consulted.
+      snapshot = native_snapshot(tetramax_values[(int(vector_idx), stuck_at, faulty_net)], faulty_net, optimized_netlist)
+    else:
+      snapshot = fast_fault_sim(input_nets_and_vector, expected_output_nets_and_vector, fault, optimized_netlist=optimized_netlist, gate_func=gate_func)
     outputs = snapshot.reindex(optimized_netlist.output_nets)
-    if not outputs[['Good Machine', 'Bad Machine']].isin([0, 1]).all().all():
+    if not outputs[['Good Machine', 'Bad Machine']].isin([0, 1, 'x']).all().all():
       raise ValueError(f"{module_name} pattern {vector_idx} {fault}: unresolved primary output")
-    good = {net: int(value) for net, value in outputs['Good Machine'].items()}
+    good = {net: value if value == 'x' else int(value) for net, value in outputs['Good Machine'].items()}
+    # Exact, X positions included: an unevaluated net also reads 'x'.
     if good != expected_output_nets_and_vector:
       raise ValueError(f"{module_name} pattern {vector_idx}: STIL outputs disagree with custom simulation")
-    if not (outputs['Good Machine'] != outputs['Bad Machine']).any():
+    definite = outputs[['Good Machine', 'Bad Machine']].isin([0, 1]).all(axis=1)
+    if not (definite & (outputs['Good Machine'] != outputs['Bad Machine'])).any():
+      if tetramax_values is not None:
+        raise ValueError(f"{module_name} pattern {vector_idx} {fault}: TetraMAX DS without a definite PO difference")
       if tetramax_detected is not None:
         continue  # Both verifiers must agree; drop only this (pattern, fault) row.
       raise ValueError(f"{module_name} pattern {vector_idx} {fault}: reported DS fault is not detected by custom simulation")
@@ -94,7 +121,9 @@ def process(x, base_prompt_dict, optimized_netlist, module_name, tetramax_folder
     detected_faults_in_fault_path_str = 'sa'+detected_faults_in_fault_path.astype(str).apply(' '.join, axis=1).str.cat(sep=', sa')
     
     # Extract the backtrack sensitizing inputs that control fault propagation
-    sensitizing_inputs = snapshot[snapshot["Backtrack Sensitizing Inputs"] == True].index.tolist()
+    # Don't-care ('x') nets are not sensitizing, though they lie in the fan-in cone.
+    sensitizing_inputs = snapshot[(snapshot["Backtrack Sensitizing Inputs"] == True)
+                                  & snapshot["Good Machine"].isin([0, 1])].index.tolist()
     
     # ============================================================
     # Find gate types by parsing optimized_netlist.instructions
@@ -159,7 +188,7 @@ def process(x, base_prompt_dict, optimized_netlist, module_name, tetramax_folder
   return contents
 
 
-def process_per_row(row, tetramax_folder, gate_func, decl_re: re.compile, name_re: re.compile, tetramax_detected=None):
+def process_per_row(row, tetramax_folder, gate_func, decl_re: re.compile, name_re: re.compile, tetramax_detected=None, tetramax_values=None):
   """
   Process a single row from the dataset CSV.
   
@@ -205,6 +234,7 @@ def process_per_row(row, tetramax_folder, gate_func, decl_re: re.compile, name_r
     gate_func=gate_func,
     pattern_mapping=pattern_mapping,
     tetramax_detected=tetramax_detected,
+    tetramax_values=tetramax_values,
   )
   
   # Use explode to flatten list of lists, then reset index
@@ -258,7 +288,7 @@ if __name__ == '__main__':
   parser.add_argument('--seed', type=int, default=20260910)
   parser.add_argument('--workers', type=int, default=4)
   parser.add_argument('--quarantine_invalid_circuits', action='store_true', help="Exclude and report an entire circuit if any label fails validation")
-  parser.add_argument('--v3_stage', choices=['circuits', 'assemble'], help="TetraMAX+fast_fault_sim verified build (dataset_v3.py)")
+  parser.add_argument('--v3_stage', choices=['circuits', 'assemble'], help="TetraMAX-native build (dataset_v3.py)")
   parser.add_argument('--shard', type=int, default=0)
   parser.add_argument('--num_shards', type=int, default=1)
   parser.add_argument('--validation_fraction', type=float, default=0.05)

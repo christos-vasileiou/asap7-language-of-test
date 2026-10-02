@@ -100,25 +100,27 @@ renamed duplicate netlists and symmetric fault sites (e.g. equivalent bits of a 
 
 {chr(10).join(level_table)}
 
-## Verification: every row is confirmed by TetraMAX **and** `fast_fault_sim`
+## Verification: every row is simulated natively by TetraMAX
 
 1. **Pattern mapping.** PI/PO bits come from the original TetraMAX STIL `_pi`/`_po` signal groups
-   (`mapping_version={manifest['mapping_version']}`); CSV and STIL patterns must agree bit-for-bit.
+   (`mapping_version={manifest['mapping_version']}`); CSV and STIL patterns must agree bit-for-bit. ATPG uses X-fill:
+   don't-care inputs and unknown outputs are `"x"`.
 2. **TetraMAX (native, O-2018.06).** For every circuit, all ATPG patterns are loaded; the good machine must match
    every STIL-expected output (`#fail_pats=0`). Each pattern is then fault-simulated against the stuck-at-0/1 fault
    on **every declared net stem** (the net's unique native driver, not a sink branch). Only `DS` (detected by
    simulation) faults become candidates. This regenerates the per-pattern fault lists natively instead of reusing the
    text-translated pin-fault reports that v1 had to validate (those mapped branch faults onto stems, producing false
    detection claims).
-3. **`fast_fault_sim` (independent Python simulator).** Each candidate is re-simulated; good-machine outputs must
-   equal the STIL label (otherwise the whole circuit is rejected) and at least one primary output must differ in the
-   faulty machine. A candidate that TetraMAX detects but `fast_fault_sim` does not is dropped (row-level).
+3. **Snapshot (TetraMAX pin data).** For each detected (pattern, fault), `set_pindata -fault_sim_results` gives the
+   native good/faulty value of every declared net, including constant tie-cell nets. Good-machine outputs must equal
+   the STIL label, X positions included, and at least one primary output must differ definitely (0/1 vs 1/0);
+   otherwise the whole circuit is rejected. The propagation path is the nets whose definite values differ.
 4. `detected_faults` auxiliary claims are restricted to faults independently verified for the same pattern
    (`fault_claims_version={manifest['fault_claims_version']}`).
 
 `verification_version={manifest['verification_version']}`. Totals: TetraMAX reported
 {sum(c.get('tetramax_ds', 0) for c in manifest['circuits']):,} (pattern, stem fault) detections in accepted-or-rejected
-circuits; {sum(c.get('both_verified', 0) for c in manifest['circuits']):,} were confirmed by `fast_fault_sim`.
+circuits; {sum(c.get('tetramax_rows', 0) for c in manifest['circuits']):,} rows were built from them.
 
 ## Difficulty flag (`difficulty`)
 
@@ -163,8 +165,8 @@ Source: `{Path(manifest['source_csv']).name}` (sha256 `{manifest['source_csv_sha
 {manifest['rejected_circuits']:,} rejected (first failure per circuit): {', '.join(f'{k}: {v}' for k, v in sorted(rejected.items(), key=lambda kv: -kv[1]))}.
 `split_manifest.json` lists every circuit, its split, per-difficulty fault counts, verification counters and shard checksums.
 
-Caveats: stuck-at faults are modelled on net stems only (no branch faults); constant tie-cell nets are faulted by
-TetraMAX but not by `fast_fault_sim`, so those rows are excluded. Grouping is structural, not Boolean equivalence.
+Caveats: stuck-at faults are modelled on net stems only (no branch faults). Grouping is structural, not Boolean
+equivalence.
 Validation/test contain circuits of all sizes; loaders with a prompt-length limit should filter by length rather than
 assume every held-out circuit fits.
 """

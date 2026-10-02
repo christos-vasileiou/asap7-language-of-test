@@ -309,6 +309,8 @@ class OptimizedNetlist:
         continue
 
       connections = dict(gate_connections_re.findall(connections_str))
+      # Metadata keeps declared names (e.g. tie-cell net \*Logic1*); simulation uses the constants.
+      named_connections = dict(connections)
 
       # Clean logic values in connections
       for p, n in connections.items():
@@ -325,7 +327,8 @@ class OptimizedNetlist:
       for out_p in out_ports:
         out_net   = connections[out_p]
         input_map = {p: connections[p] for p in in_ports}
-        self.gate_metadata.append((gate_type, instance, out_p, out_net, input_map))
+        self.gate_metadata.append((gate_type, instance, out_p, named_connections[out_p].strip(),
+                                   {p: named_connections[p].strip() for p in in_ports}))
 
         # Compile the gate function (LUT or callable)
         lut_or_fn, sym_names = _compile_gate_port(gate_type, out_p, gate_func)
@@ -418,6 +421,26 @@ class OptimizedNetlist:
 # fast_fault_sim
 # ============================================================
 
+_DONT_CARE = object()
+
+
+def compute_backtrack_path(propagation_set, net_deps, primary_inputs):
+  """Nets in the fan-in cone of the fault propagation path (and PIs on it)."""
+  backtrack_inputs = set()
+  visited = set()
+  to_visit = set(propagation_set)
+  while to_visit:
+    net = to_visit.pop()
+    if net in visited:
+      continue
+    visited.add(net)
+    if net in primary_inputs:
+      backtrack_inputs.add(net)
+    elif net in net_deps:
+      to_visit.update(net_deps[net])
+      backtrack_inputs.update(net_deps[net])
+  return list(backtrack_inputs)
+
 def fast_fault_sim(
   input_nets_and_vector: Union[str, Dict[str, int]],
   expected_output_nets_and_vector: Union[str, Dict[str, int]],
@@ -479,6 +502,10 @@ def fast_fault_sim(
     }
 
   # ---- Initialise machines ------------------------------------------
+  # Don't-care ('x') inputs use a private sentinel: resolve() treats strings as net names.
+  X = _DONT_CARE
+  input_nets_and_vector = {net: X if str(val).lower() == 'x' else val
+                           for net, val in input_nets_and_vector.items()}
   good_machine = input_nets_and_vector.copy()
   # Expected-output values are model claims, not simulation inputs. Their keys
   # identify primary outputs, but seeding their values here can fabricate a
@@ -519,7 +546,7 @@ def fast_fault_sim(
       if p_net is None:
         return None
       val = resolve(machine, p_net)
-      if isinstance(val, int):
+      if isinstance(val, int) or val is X:
         args.append(val)
       elif isinstance(val, str) and val.isdigit():
         args.append(int(val))
@@ -533,6 +560,26 @@ def fast_fault_sim(
     for i, a in enumerate(args):
       idx |= (a << i)
     return lut[idx]
+
+  def evaluate(lut_or_fn, args):
+    """3-valued gate output: X unless every fill of the X inputs agrees.
+
+    Exact per cell; matches TetraMAX's primitive-level simulation for every
+    combinational ASAP7 cell model.
+    """
+    unknown = [i for i, a in enumerate(args) if a is X]
+    values = set()
+    for fill in range(1 << len(unknown)):
+      full = list(args)
+      for j, i in enumerate(unknown):
+        full[i] = (fill >> j) & 1
+      values.add(eval_lut(lut_or_fn, full) if isinstance(lut_or_fn, list) else int(bool(lut_or_fn(*full))))
+      if len(values) > 1:
+        return X
+    return values.pop()
+
+  def differs(good, bad):
+    return good is not X and bad is not X and good != bad
 
   # ---- Single-pass evaluation (topo-sorted) -------------------------
   unevaluated = []
@@ -571,10 +618,7 @@ def fast_fault_sim(
         unevaluated.append(instr)
         continue
 
-      if isinstance(lut_or_fn, list):
-        out_val_gm = eval_lut(lut_or_fn, args_gm)
-      else:
-        out_val_gm = int(bool(lut_or_fn(*args_gm)))
+      out_val_gm = evaluate(lut_or_fn, args_gm)
       good_machine[out_net] = out_val_gm
 
       # --- Bad Machine ---
@@ -583,14 +627,11 @@ def fast_fault_sim(
 
       args_bm = eval_inputs(bad_machine, sym_names, input_map)
       if args_bm is not None:
-        if isinstance(lut_or_fn, list):
-          out_val_bm = eval_lut(lut_or_fn, args_bm)
-        else:
-          out_val_bm = int(bool(lut_or_fn(*args_bm)))
+        out_val_bm = evaluate(lut_or_fn, args_bm)
         bad_machine[out_net] = out_val_bm
 
         # Fault propagation check
-        if out_val_gm != out_val_bm:
+        if differs(out_val_gm, out_val_bm):
           fault_prop_set.add(out_net)
           fault_prop_list.append(out_net)
 
@@ -607,21 +648,15 @@ def fast_fault_sim(
         still_unevaluated.append(instr)
         continue
 
-      if isinstance(lut_or_fn, list):
-        out_val_gm = eval_lut(lut_or_fn, args_gm)
-      else:
-        out_val_gm = int(bool(lut_or_fn(*args_gm)))
+      out_val_gm = evaluate(lut_or_fn, args_gm)
       good_machine[out_net] = out_val_gm
 
       if out_net not in fault_prop_set:
         args_bm = eval_inputs(bad_machine, sym_names, input_map)
         if args_bm is not None:
-          if isinstance(lut_or_fn, list):
-            out_val_bm = eval_lut(lut_or_fn, args_bm)
-          else:
-            out_val_bm = int(bool(lut_or_fn(*args_bm)))
+          out_val_bm = evaluate(lut_or_fn, args_bm)
           bad_machine[out_net] = out_val_bm
-          if out_val_gm != out_val_bm:
+          if differs(out_val_gm, out_val_bm):
             fault_prop_set.add(out_net)
             fault_prop_list.append(out_net)
 
@@ -647,29 +682,13 @@ def fast_fault_sim(
   for machine in (good_machine, bad_machine):
     for k in [k for k in machine if isinstance(k, int) or (isinstance(k, str) and k.isdigit())]:
       machine.pop(k)
+    # Unknowns serialize like unevaluated nets ('x' via float_cols_to_int_with_x).
+    for k in [k for k, v in machine.items() if v is X]:
+      machine[k] = float('nan')
 
   # ---- Backtrace: sensitising inputs --------------------------------
-  net_deps = optimized_netlist.net_dependencies
-
-  def compute_backtrack_path(propagation_set, net_deps, primary_inputs):
-    backtrack_inputs = set()
-    visited = set()
-    to_visit = set(propagation_set)
-    while to_visit:
-      net = to_visit.pop()
-      if net in visited:
-        continue
-      visited.add(net)
-      if net in primary_inputs:
-        backtrack_inputs.add(net)
-      elif net in net_deps:
-        to_visit.update(net_deps[net])
-        backtrack_inputs.update(net_deps[net])
-    return list(backtrack_inputs)
-
-  _inputs_set = set(_inputs)
   backtrack_fault_path = compute_backtrack_path(
-    fault_prop_set, net_deps, _inputs_set
+    fault_prop_set, optimized_netlist.net_dependencies, set(_inputs)
   )
 
   # ---- Build result DataFrame ---------------------------------------

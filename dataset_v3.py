@@ -1,4 +1,4 @@
-"""v3 build: rows verified by TetraMAX *and* fast_fault_sim, difficulty labels, train/validation/test.
+"""v3 build: TetraMAX-native rows (detections and net values), difficulty labels, train/validation/test.
 
 Stage `circuits` (one SLURM array task per shard) writes staging parquet + metadata.
 Stage `assemble` groups circuits, assigns circuit-disjoint splits, writes the manifest and audits.
@@ -26,7 +26,7 @@ from tetramax_batch import detected_stem_faults
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'libatpgllm' / 'scripts' / 'eval'))
 from fault_difficulty import Analyzer, difficulty_bin  # noqa: E402
 
-VERIFICATION_VERSION = 'tetramax-stem-ds+fast-fault-sim-v1'
+VERIFICATION_VERSION = 'tetramax-stem-ds+native-pin-data-v2'
 DIFFICULTY_SAMPLES, DIFFICULTY_EXACT_MAX_INPUTS = 65536, 16
 # fault_difficulty bands; an exhaustive zero contradicts a verified detecting pattern.
 DIFFICULTY = {'easy_p>=0.25': 'easy', 'medium_0.0625<=p<0.25': 'medium',
@@ -67,7 +67,7 @@ def _circuit(item, tetramax_folder, gate_func, decl_re, name_re, seed):
             raise ValueError('STIL pattern labels are not 0..n-1 in file order')
         for attempt in range(3):  # Transient tool/license failures are retried, then reported.
             try:
-                detected, info['tetramax_stem_faults'] = detected_stem_faults(record['netlist'], stil, len(mapping.patterns))
+                detected, info['tetramax_stem_faults'], snapshots = detected_stem_faults(record['netlist'], stil, len(mapping.patterns))
                 break
             except (RuntimeError, subprocess.TimeoutExpired) as error:
                 if attempt == 2:
@@ -76,20 +76,21 @@ def _circuit(item, tetramax_folder, gate_func, decl_re, name_re, seed):
                 time.sleep(60 * (attempt + 1))
         info['tetramax_ds'] = sum(map(len, detected.values()))
         random.seed(digest(f"{seed}:{record['module_name']}"))
-        frame = process_per_row(record, tetramax_folder, gate_func, decl_re, name_re, tetramax_detected=detected)
+        frame = process_per_row(record, tetramax_folder, gate_func, decl_re, name_re,
+                                tetramax_detected=detected, tetramax_values=snapshots)
     except (ValueError, KeyError, FileNotFoundError, pd.errors.ParserError) as error:
         info['rejection'] = f'{type(error).__name__}: {error}'
         return info, None
-    info['both_verified'] = len(frame)
+    info['tetramax_rows'] = len(frame)
     if frame.empty:
-        info['rejection'] = 'No rows verified by both TetraMAX and fast_fault_sim'
+        info['rejection'] = 'No TetraMAX-detected rows'
         return info, None
     analyzer = Analyzer(config=Path(__file__).with_name('sim_config.json'), samples=DIFFICULTY_SAMPLES,
                         exact_max_inputs=DIFFICULTY_EXACT_MAX_INPUTS)
     faults = {f: analyzer.analyze({'netlist': record['netlist'], 'fault': f}) for f in frame['fault'].unique()}
     labels = {f: DIFFICULTY.get(difficulty_bin(row)) for f, row in faults.items()}
     frame = frame[frame['fault'].map(labels).notna()].copy()
-    info['difficulty_rejected'] = info['both_verified'] - len(frame)
+    info['difficulty_rejected'] = info['tetramax_rows'] - len(frame)
     info['difficulty_errors'] = sorted({f"{difficulty_bin(r)}: {r.get('error', '')}" for f, r in faults.items() if labels[f] is None})[:5]
     if frame.empty:
         info['rejection'] = 'No rows with a difficulty label'
