@@ -41,14 +41,22 @@ def main(argv=None):
             (out / f"{record['module_name']}.v").write_text(record['netlist'] + '\n')
         return
     tetramax, output = Path(args.paths[1]), Path(args.paths[2])
-    missing = 0
+    missing = unreadable = 0
     for record in records:
         path = tetramax / record['module_name'] / 'patterns.txt'
-        # No report (e.g. sequential design): dataset_v3 rejects the circuit.
-        record['patterns'] = pattern_table(path) if path.exists() else ''
-        missing += not path.exists()
+        # No usable report (sequential design, TetraMAX failure, floating 'Z' output):
+        # empty patterns, so dataset_v3 rejects the circuit.
+        record['patterns'] = ''
+        if not path.exists():
+            missing += 1
+            continue
+        try:
+            record['patterns'] = pattern_table(path)
+        except ValueError as error:
+            print(f'Skipped: {error}')
+            unreadable += 1
     pd.DataFrame(records).to_csv(output, index=False)
-    print(f'{output}: {len(records)} circuits, {missing} without X-fill patterns')
+    print(f'{output}: {len(records)} circuits, {missing} without X-fill patterns, {unreadable} unreadable')
 
 
 if __name__ == '__main__':
