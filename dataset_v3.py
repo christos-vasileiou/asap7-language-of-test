@@ -28,6 +28,9 @@ from fault_difficulty import Analyzer, difficulty_bin  # noqa: E402
 
 VERIFICATION_VERSION = 'tetramax-stem-ds+native-pin-data-v2'
 DIFFICULTY_SAMPLES, DIFFICULTY_EXACT_MAX_INPUTS = 65536, 16
+# One row per alias of a detected stem: outputs tied to a constant net multiply rows
+# (mksoc_map: 1,286 aliases x 205 patterns, ~120 GB per worker). v3's largest circuit had 52,054.
+MAX_CIRCUIT_ROWS = 100_000
 # fault_difficulty bands; an exhaustive zero contradicts a verified detecting pattern.
 DIFFICULTY = {'easy_p>=0.25': 'easy', 'medium_0.0625<=p<0.25': 'medium',
               'hard_0.00390625<=p<0.0625': 'hard', 'very_hard_p<0.00390625': 'very_hard',
@@ -75,6 +78,9 @@ def _circuit(item, tetramax_folder, gate_func, decl_re, name_re, seed):
                     return info, None
                 time.sleep(60 * (attempt + 1))
         info['tetramax_ds'] = sum(map(len, detected.values()))
+        if info['tetramax_ds'] > MAX_CIRCUIT_ROWS:
+            info['rejection'] = f"Too many rows: {info['tetramax_ds']} TetraMAX detections > {MAX_CIRCUIT_ROWS}"
+            return info, None
         random.seed(digest(f"{seed}:{record['module_name']}"))
         frame = process_per_row(record, tetramax_folder, gate_func, decl_re, name_re,
                                 tetramax_detected=detected, tetramax_values=snapshots)
@@ -125,6 +131,7 @@ def build_shard(args, gate_func, decl_re, name_re):
             if frame is not None:
                 pq.write_table(pa.Table.from_pandas(frame, preserve_index=False), stage / f"{info['index']:05d}.parquet")
             stream.write(json.dumps(info) + '\n')
+            stream.flush()  # A crash must not lose finished circuits' records.
     temporary.rename(metadata_path)
 
 
