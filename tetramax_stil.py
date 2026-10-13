@@ -12,12 +12,13 @@ def _stil_quote(name: str) -> str:
     return '"' + name.replace('"', '\\"') + '"'
 
 
-def pi_bit_string(pi_order: Sequence[str], values: Mapping[str, int]) -> str:
+def pi_bit_string(pi_order: Sequence[str], values: Mapping[str, int | str]) -> str:
+    """WaveformTable characters for the PIs: 0, 1, or N (unknown) for a don't-care 'x'."""
     if len(set(pi_order)) != len(pi_order) or set(values) != set(pi_order):
         raise ValueError("Input vector must contain exactly the canonical PIs")
-    if any(type(v) is not int or v not in (0, 1) for v in values.values()):
-        raise ValueError("Input vector must be binary integers")
-    return "".join(str(values[n]) for n in pi_order)
+    if any(v != "x" and (type(v) is not int or v not in (0, 1)) for v in values.values()):
+        raise ValueError("Input vector must be binary integers or 'x'")
+    return "".join("N" if values[n] == "x" else str(values[n]) for n in pi_order)
 
 
 def write_vector_stil(path: Path, pi_order: Sequence[str], values: Mapping[str, int],

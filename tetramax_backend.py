@@ -17,7 +17,7 @@ import uuid
 from tetramax_seats import SimulationError, SimulationCancelled, lock_dir, run_tmax_subprocess, acquire_timeout_s, per_run_timeout_s, result_cache_size
 from tetramax_stil import write_vector_stil
 
-VERSION = 'tetramax-native-v1'
+VERSION = 'tetramax-native-v2'  # v2: don't-care (X) inputs and output claims
 TCL = Path(__file__).with_name('scripts') / 'tmax_vector_fault_sim.tcl'
 
 
@@ -124,7 +124,9 @@ class SimulationNetlist:
         self.net_aliases = [group for group in aliases.values() if len(group) > 1]
 
 
-def assignment(value, names):
+def assignment(value, names, allow_x=False):
+    """Exactly one value per net in ``names``. With ``allow_x``, ``x``/``X``
+    marks a don't-care that TetraMAX simulates as unknown (3-valued)."""
     if isinstance(value, str):
         value = value.strip()
         if value.startswith('{'):
@@ -144,8 +146,14 @@ def assignment(value, names):
         raise ValueError('Expected a vector object or net: bit assignments')
     result = {}
     for key, bit in pairs:
+        if allow_x and type(bit) is str and bit.strip() in ('x', 'X'):
+            if not isinstance(key, str) or key in result:
+                raise ValueError('Duplicate net or invalid name')
+            result[key] = 'x'
+            continue
         if not isinstance(key, str) or key in result or type(bit) not in (int,str) or bit not in (0,1,'0','1'):
-            raise ValueError('Duplicate net, invalid name, or nonbinary vector value')
+            raise ValueError('Duplicate net, invalid name, or nonbinary vector value'
+                             + ('' if allow_x else ' (don\'t-care x is not accepted here)'))
         result[key] = int(bit)
     if set(result) != set(names):
         raise ValueError(f'Expected exactly these nets: {list(names)}')
@@ -199,8 +207,9 @@ _key_guard = threading.Lock()
 
 def make_request(netlist, inputs, outputs, fault):
     model = SimulationNetlist(netlist)
-    iv = assignment(inputs, model.input_nets)
-    assignment(outputs, model.output_nets)
+    # Inputs may be don't-care (x); claimed outputs are validated but never simulated.
+    iv = assignment(inputs, model.input_nets, allow_x=True)
+    assignment(outputs, model.output_nets, allow_x=True)
     m = re.fullmatch(r'sa([01])\s+(.+)', fault.strip())
     if m is None or any(c in m[2] for c in '\n\r\t\x00'):
         raise ValueError('Expected one sa0/sa1 fault')

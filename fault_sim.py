@@ -60,8 +60,14 @@ def is_every_net_evaluated(machine: dict) -> bool:
   return all(isinstance(v, int) for v in machine.values())
 
 
+def _bit_or_x(value):
+  value = value.strip()
+  return 'x' if value in ('x', 'X') else int(value)
+
+
 def convert_string_to_dict(x, sep=':'):
-  return {net.strip(): int(value.strip()) for net_value in x.split(',') for net, value in [net_value.split(sep)]}
+  """'a: 1, b: x' -> {'a': 1, 'b': 'x'}; 'x' marks a don't-care net."""
+  return {net.strip(): _bit_or_x(value) for net_value in x.split(',') for net, value in [net_value.split(sep)]}
 
 
 # ============================================================

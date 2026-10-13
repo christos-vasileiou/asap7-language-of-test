@@ -282,3 +282,16 @@ def test_batch_native_values_with_tie_cell_and_dont_care(native, tmp_path, monke
     assert tie['\\*Logic1*'] == tie['t'] == (1, 0)
     assert tie['b'] == ('x', 'x') and tie['y'] == (0, 0)
     assert snapshots[(0, 'sa1', 'n')]['y'] == (0, 1)
+
+
+def test_native_dont_care_inputs_are_three_valued(native):
+    # n = a & b. With a=0 the good n is 0 whatever b is, so sa1 n is detected
+    # for every fill of b: TetraMAX must report DS with b left unknown.
+    robust = native(DESIGN, {'a': 0, 'b': 'x'}, {'y': 0, 'z': 'x'}, 'sa1 n')
+    assert robust['detected']
+    assert robust['values']['b'] == ['x', 'x']
+    assert robust['values']['n'] == [0, 1]
+    # With a unknown the good n is unknown, so sa0 n is not guaranteed.
+    unknown = native(DESIGN, {'a': 'x', 'b': 1}, {'y': 'x', 'z': 'x'}, 'sa0 n')
+    assert not unknown['detected']
+    assert unknown['values']['n'][0] == 'x'
