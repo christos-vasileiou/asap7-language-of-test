@@ -255,6 +255,7 @@ def main(argv: list[str]) -> int:
     cell_v = " ".join(lib_list)
     liberty_raw = os.environ.get("CELL_LIBS_LIBERTY", "").strip()
 
+    failed = []
     for verilog_file in verilog_files:
         env = build_env(str(verilog_file), output_dir, cell_v)
 
@@ -286,20 +287,26 @@ def main(argv: list[str]) -> int:
         if liberty_raw:
             print("CELL_LIBS_LIBERTY=", liberty_raw)
 
+        # One bad circuit (unreadable netlist, timeout) must not stop the run.
         try:
             result = run_tmax_subprocess(cmd, env=env, cwd=str(output_dir.resolve()))
             print(result.stdout, end='')
             print(result.stderr, end='', file=sys.stderr)
         except subprocess.CalledProcessError as exc:
-            print(f"TetraMAX failed with return code {exc.returncode}", file=sys.stderr)
-            return exc.returncode or 1
+            print(exc.stdout or '', end='')
+            print(exc.stderr or '', end='', file=sys.stderr)
+            print(f"TetraMAX failed on {verilog_file.name} with return code {exc.returncode}", file=sys.stderr)
+            failed.append(verilog_file.name)
         except SimulationError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
+            print(f"TetraMAX failed on {verilog_file.name}: {exc}", file=sys.stderr)
+            failed.append(verilog_file.name)
         except FileNotFoundError:
             print(f"Error: TetraMAX binary not found: {tmax_bin}", file=sys.stderr)
             return 127
 
+    if failed:
+        print(f"TetraMAX failed on {len(failed)} circuit(s): {' '.join(failed)}", file=sys.stderr)
+        return 1
     return 0
 
 

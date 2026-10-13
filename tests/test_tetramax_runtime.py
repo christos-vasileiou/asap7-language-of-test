@@ -38,6 +38,14 @@ def test_metadata_and_vectors():
             backend.assignment(bad, ['a'])
     with pytest.raises(ValueError):
         backend.make_request(DESIGN, {'a':1,'b':1}, {'y':1,'z':0}, 'sa0 missing')
+    # Don't-cares: accepted only when asked for, kept as 'x', still exact net sets.
+    assert backend.assignment({'a':'X','b':1}, ['a','b'], allow_x=True) == {'a':'x','b':1}
+    assert backend.assignment('b: x, a: 0', ['a','b'], allow_x=True) == {'a':0,'b':'x'}
+    for bad in ({'a':'x'}, {'a':'y','b':1}, {'a':'x'}):
+        with pytest.raises(ValueError):
+            backend.assignment(bad, ['a','b'], allow_x=bad == {'a':'y','b':1})
+    request = backend.make_request(DESIGN, {'a':'x','b':1}, {'y':'x','z':0}, 'sa0 n')
+    assert request['input_vector'] == {'a':'x','b':1}
     first = backend.make_request(DESIGN, {'a':1,'b':1}, {'y':1,'z':0}, 'sa0 n')
     second = backend.make_request(DESIGN, {'a':1,'b':1}, {'y':0,'z':1}, 'sa0 n')
     assert first == second  # Model output claims never determine simulation.
@@ -52,6 +60,21 @@ def test_stil_preserves_single_literal_backslash_in_port_names(tmp_path):
     assert r'"\24_pad" Out;' in text
     assert r'"\\1_pad"' not in text
     assert "\"_pi\" = '" + r'"\1_pad"' + "';" in text
+
+
+def test_stil_marks_dont_care_inputs_unknown(tmp_path):
+    from tetramax_stil import pi_bit_string, write_vector_stil
+    assert pi_bit_string(['a','b','c'], {'a':1,'b':'x','c':0}) == '1N0'
+    with pytest.raises(ValueError):
+        pi_bit_string(['a'], {'a':'z'})
+    path = tmp_path/'vector.stil'
+    write_vector_stil(path, ['a','b'], {'a':'x','b':1}, ['y'])
+    assert '"_pi"=N1;' in path.read_text()
+
+
+def test_string_vectors_keep_dont_cares():
+    import fault_sim
+    assert fault_sim.convert_string_to_dict('a: 1, b: x,c:X') == {'a':1,'b':'x','c':'x'}
 
 
 def test_escaped_literal_is_distinct_from_bus_bit():

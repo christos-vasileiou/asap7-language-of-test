@@ -276,7 +276,7 @@ if {$is_seq} {
 # Block: 6 — Run ATPG (single detection per fault for this script)
 # -----------------------------------------------------------------------------
 set atpg_output_file [file join $design_output_dir "atpg.txt"]
-set_atpg -norandom_fill
+set_atpg -fill X
 run_atpg -ndetects 1 > $atpg_output_file
 
 # -----------------------------------------------------------------------------

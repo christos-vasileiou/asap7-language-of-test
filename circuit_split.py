@@ -92,7 +92,7 @@ def audit_dataset(directory, *, require_verified_fault_claims=True):
     if (directory / 'INCOMPLETE').exists():
         raise ValueError('Dataset build is incomplete')
     manifest = json.loads((directory / 'split_manifest.json').read_text())
-    if manifest.get('mapping_version') != 'stil-signal-groups-v1':
+    if manifest.get('mapping_version') not in ('stil-signal-groups-v1', 'stil-signal-groups-v2'):
         raise ValueError('Dataset is not a verified STIL-mapped build')
     if require_verified_fault_claims and manifest.get('fault_claims_version') != 'verified-net-faults-v1':
         raise ValueError('Additional detected-fault claims have not been verified')

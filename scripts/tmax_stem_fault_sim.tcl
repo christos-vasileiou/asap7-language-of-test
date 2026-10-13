@@ -7,6 +7,28 @@ proc canonical {name} {
     if {[string index $name 0] eq "\\"} { set name [string range $name 1 end] }
     return [string trim $name]
 }
+proc value_pair {data} {
+    set data [string toupper [string trim $data]]
+    if {![regexp {^([01XZ])(?:/([01XZ]))?$} $data all good bad]} {
+        error "Unsupported combinational pin data: $data"
+    }
+    if {$bad eq ""} { set bad $good }
+    return [list $good $bad]
+}
+# DS rows of an uncollapsed report whose pin is a net stem; "--" rows share the class above.
+proc detected_stems {file_name stems} {
+    set result [list]
+    set current ""
+    set f [open $file_name r]
+    foreach line [split [read $f] "\n"] {
+        if {![regexp {^\s*sa([01])\s+(\S+)\s+(.*\S)\s*$} $line all stuck class pin]} { continue }
+        if {$class ne "--"} { set current $class }
+        set name [canonical $pin]
+        if {$current eq "DS" && [dict exists $stems $name]} { lappend result [list $stuck [dict get $stems $name]] }
+    }
+    close $f
+    return $result
+}
 proc register_driver {map_name net path} {
     upvar 1 $map_name drivers
     if {$net eq ""} { return }
@@ -71,13 +93,53 @@ if {[catch {
     set f [open drivers.tsv w]
     dict for {net path} $drivers { puts $f "$net\t$path" }
     close $f
+    # Output pins and their net names, collected once; each export reads only pin_data.
+    set all_pins [get_pins]
+    set pin_nets [list]
+    foreach_in_collection pin $all_pins {
+        set net [canonical [get_attribute $pin net_name]]
+        set path [get_attribute $pin pin_pathname]
+        if {[get_attribute [get_attribute $pin gate] cell_type] in {PI PO}} { set net [canonical $path] }
+        if {[get_attribute $pin direction] ne "OUT"} { set net "" }
+        lappend pin_nets [list $net $path]
+    }
+    set stems [dict create]
+    dict for {net path} $drivers { dict set stems [canonical $path] $path }
     set_faults -model stuck -report uncollapsed
+    set values [open values.tsv w]
     for {set k 0} {$k < $pattern_count} {incr k} {
         remove_faults -all
         add_faults -all
         run_fault_sim -first_pattern $k -last_pattern $k > fault_simulation_$k.log
         report_faults -all -uncollapsed > faults_$k.txt
+        # Native good/bad value of every net for each detected stem fault (dataset snapshot).
+        foreach row [detected_stems faults_$k.txt $stems] {
+            lassign $row stuck stem
+            set_pindata -fault_sim_results [list $stem $stuck $k]
+            puts $values "#\t$k\t$stuck\t$stem"
+            set path_values [dict create]
+            set i 0
+            foreach_in_collection pin $all_pins {
+                lassign [lindex $pin_nets $i] net path
+                incr i
+                if {$net eq ""} { continue }
+                set pair [value_pair [get_attribute $pin pin_data]]
+                dict set path_values $path $pair
+                puts $values "$net\t[lindex $pair 0]\t[lindex $pair 1]"
+            }
+            foreach group $net_aliases {
+                foreach alias $group {
+                    set name [canonical $alias]
+                    if {![dict exists $drivers $name]} { continue }
+                    set path [dict get $drivers $name]
+                    if {![dict exists $path_values $path]} { continue }
+                    set pair [dict get $path_values $path]
+                    puts $values "$name\t[lindex $pair 0]\t[lindex $pair 1]"
+                }
+            }
+        }
     }
+    close $values
     set f [open result.tsv w]
     puts $f "complete\t$request_id"
     close $f
