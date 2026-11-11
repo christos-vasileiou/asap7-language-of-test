@@ -442,6 +442,10 @@ a member that would carry a v4 identity into another split is dropped
 hardest-difficulty strata. The audit (`circuit_split.audit_dataset`) checks that no `circuit_id`, `netlist_id` or
 `module_name` crosses splits.
 
+Sequential circuits per split: {', '.join(f"{s} {cc('sequential', s):,} ({cc('sequential', s) / max(1, len(seqc)):.1%})" for s in splits)}.
+Validation and test hold fewer sequential circuits than the 7.5% / 15% targets because many sequential designs
+share a module name or structure with v4 training circuits (`top`, `counter`, `register`, ...) and must stay in train.
+
 Sequential problems by difficulty:
 
 {chr(10).join(dif_t)}
