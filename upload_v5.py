@@ -286,8 +286,16 @@ def consolidate(v5, staging, split):
         name = staging / "data" / f"{split}-{len(files):05d}.parquet"
         pq.write_table(pa.concat_tables(batches, promote_options="none"), name)
         files.append(name)
+    order = None
     for path in paths:
         table = pq.read_table(path)
+        # v4 shards carry circuit_id before the v5 columns, sequential shards after them:
+        # one canonical column order (same names and types required) for every file.
+        if order is None:
+            order = table.schema.names
+        if set(table.schema.names) != set(order):
+            raise ValueError(f"{path}: columns differ from {order}")
+        table = table.select(order).replace_schema_metadata(None)
         batches.append(table)
         rows += table.num_rows
         if rows >= ROWS_PER_FILE:
