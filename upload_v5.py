@@ -304,22 +304,31 @@ def push(args):
     from huggingface_hub import HfApi
     from circuit_split import audit_dataset
     v5, stats_dir, staging = Path(args.v5), Path(args.stats), Path(args.staging)
-    audit_dataset(v5)
-    if staging.exists():
-        raise FileExistsError(staging)
-    for split in ("train", "validation", "test"):
-        consolidate(v5, staging, split)
-    for name in ("problems", "circuits"):
-        shutil.copytree(stats_dir / name, staging / name)
-    shutil.copy2(v5 / "split_manifest.json", staging / "split_manifest.json")
-    shutil.copy2(stats_dir / "stats_summary.json", staging / "stats_summary.json")
-    (staging / "README.md").write_text(Path(args.card).read_text())
+    if not args.upload_only:
+        # Consolidation holds ~100k-row tables in memory: run it on a compute node.
+        audit_dataset(v5)
+        if staging.exists():
+            raise FileExistsError(staging)
+        for split in ("train", "validation", "test"):
+            consolidate(v5, staging, split)
+        for name in ("problems", "circuits"):
+            shutil.copytree(stats_dir / name, staging / name)
+        shutil.copy2(v5 / "split_manifest.json", staging / "split_manifest.json")
+        shutil.copy2(stats_dir / "stats_summary.json", staging / "stats_summary.json")
+        (staging / "README.md").write_text(Path(args.card).read_text())
+        (staging / "STAGED").write_text("complete\n")
+        if args.stage_only:
+            print(f"staged {staging}")
+            return
+    elif not (staging / "STAGED").exists():
+        raise SystemExit(f"{staging} is not a completed staging folder")
     api = HfApi()
     api.create_repo(args.repo, repo_type="dataset", private=True, exist_ok=True)
     info = api.repo_info(args.repo, repo_type="dataset")
     if not info.private:
         raise SystemExit(f"{args.repo} exists and is public; refusing to upload")
-    api.upload_large_folder(repo_id=args.repo, repo_type="dataset", folder_path=str(staging))
+    api.upload_large_folder(repo_id=args.repo, repo_type="dataset", folder_path=str(staging),
+                            ignore_patterns=["STAGED", ".cache/**"])
     print(f"uploaded {staging} to {args.repo}")
 
 
@@ -487,6 +496,8 @@ def main():
     p = sub.add_parser("push")
     p.add_argument("--v5", required=True); p.add_argument("--stats", required=True); p.add_argument("--staging", required=True)
     p.add_argument("--card", required=True); p.add_argument("--repo", default="chrivasileiou/asap7-language-of-test-v5")
+    p.add_argument("--stage-only", action="store_true", help="consolidate and stage, no upload (compute node)")
+    p.add_argument("--upload-only", action="store_true", help="upload an existing staging folder (login node)")
     p = sub.add_parser("card")
     p.add_argument("--v5", required=True); p.add_argument("--stats", required=True); p.add_argument("--out", required=True)
     args = ap.parse_args()
