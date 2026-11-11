@@ -111,6 +111,15 @@ The model reads the real scan netlist (option a).
 - **Runtime:** libatpgllm needs a scan simulation mode in the TetraMAX backend and service. It takes the netlist, the SPF and a vector over primary inputs and QN nets, and returns primary outputs, D values and detection.
 - **Build-time check:** convert a sample of tests to the cut (PPI/PPO) view and confirm that the combinational simulation agrees with the scan simulation.
 
+## Clock patch clock-keys-v1 (2026-11-11)
+
+A sweep of one row per sequential circuit through the runtime path (`prepare_netlist`, input and output names, detection of the row's own vector) found that the build had taken each clock from the DC `create_clock` port in `info.json`, not from the flop CLK pins.
+
+- **One-bit bus clock** (`input [0:0] clk`, `.CLK(clk[0])`), 44 circuits. The cut view kept the port, so every row listed `"clk[0]": "x"`, and the runtime parser raised "Scan netlist without a clock port", which would have stopped the reward and the tool.
+- **Clock pattern missed the clock**, 3 circuits. The flops are clocked by `midi_command_ready`, `conv_end2` and `p_clk_` (the SPF `ScanMasterClock`). The build kept that port as an always-x input, and in two of them dropped an unused port named `clk` instead.
+- **Fix.** `scan_view.scan_cells_from_netlist` matches a CLK net to its port by base name, and `cut_view` drops the whole port of a bus-bit clock. `patch_v5_clock.py` rewrote `input_vector` and both snapshot machines (392,864 rows in 47 circuits), `atpg_patterns`, `num_inputs` and `input_bits_total` in the stats tables, and the per-shard sha256 in the manifest (`patches` records it). Only names changed: the dropped and added ports are dangling in the cut view.
+- **Checks.** After the patch, all 4,904 sweep rows (2 per circuit) match the runtime model exactly and detect their faults, and real TetraMAX through the runtime model detects 282 of 282 sampled rows of the 47 patched circuits with no bit mismatch. The re-staged HF set has no clock key in any of its 7,413,911 rows. Uploaded as HF commit 9b35e57, with the card's "Not included" paragraph in bold.
+
 ## Open items
 
 - How the explicit prompt presents the scan view to the model: flop names as pseudo-inputs, or an explicit chain order.
