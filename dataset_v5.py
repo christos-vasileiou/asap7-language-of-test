@@ -347,7 +347,7 @@ def assemble(args):
                      "(size bin, hardest difficulty) strata",
         row_counts=counts, difficulty_row_counts=diff_counts, kind_row_counts=kind_counts,
         circuit_groups={s: len({m["circuit_id"] for m in circuits_meta if m.get("rows") and m.get("split") == s}) for s in SPLITS},
-        sequential_circuits={s: sum(1 for m in seq if m.get("rows") and m.get("split") == s) for s in SPLITS},
+        sequential_circuits={s: sum(1 for m in union[len(v4c):] if m.get("rows") and m.get("split") == s) for s in SPLITS},
         rejected_circuits=sum(1 for m in circuits_meta if not m.get("rows")),
         bridging_sequential_dropped=dropped, circuits=circuits_meta, shards=shards)
     (output / "split_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
