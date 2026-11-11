@@ -25,6 +25,10 @@ import json
 import re
 
 SCAN_PORTS = ("test_si", "test_se", "test_so")
+# Same declaration/name regexes as final_dataset_creation and libatpgllm's RewardFunctionFactory.
+DECL_RE = re.compile(r"""^\s*(?P<kind>input|output|inout|wire|reg)\b\s*(?P<packed>\[\s*\d+\s*:\s*\d+\s*\])?\s*(?P<rest>[^;]+);""",
+                     re.VERBOSE | re.MULTILINE)
+NAME_RE = re.compile(r"""^\s*(?P<name>(?:\\[^\s]+)|(?:[A-Za-z_]\w*))\s*(?P<unpacked>\[\s*\d+\s*:\s*\d+\s*\])?\s*$""", re.VERBOSE)
 PPI, PPO = "v5_ppi_", "v5_ppo_"
 SYNTH_PREFIX = "v5_"
 BUF, TIE = "BUFx2_ASAP7_75t_R", "TIELOx1_ASAP7_75t_R"
@@ -272,3 +276,135 @@ def scan_patterns(spf: str, scan_cells: list[dict], tests: list[tuple[dict, dict
 def load_info(path) -> dict:
     with open(path) as f:
         return json.load(f)
+
+
+# --------------------------------------------------------------------------- runtime
+
+def is_scan_netlist(text: str) -> bool:
+    """A netlist with sequential cells (the v5 full-scan half); v4 netlists have none."""
+    body = re.sub(r"/\*.*?\*/|//[^\n]*", " ", text, flags=re.S)
+    return re.search(r"^\s*(SDF|DFF|DHL|DLL|ICG)\w*\s+(" + _ID + r")\s*\(", body, re.M) is not None
+
+
+def scan_cells_from_netlist(text: str) -> tuple[list[dict], list[str]]:
+    """(scan cells, clock ports) from the netlist alone, for runtime use.
+
+    The order of cells here only names synthetic cut nets, which never leave the
+    simulator, so it need not match TetraMAX's chain order.
+    """
+    _, ports, stmts = _statements(text)
+    cells, clocks = [], []
+    for s in stmts:
+        m = re.match(r"(" + _ID + r")\s+(" + _ID + r")\s*\((.*)\)\s*$", s, re.S)
+        if not m or not SEQ_CELL.match(m.group(1)):
+            continue
+        pins = {p: n.strip() for p, n in re.findall(r"\.(\w+)\s*\(\s*([^()]*?)\s*\)", m.group(3))}
+        if not pins.get("D") or not pins.get("QN") or not pins.get("CLK"):
+            raise ValueError(f"Unsupported sequential cell {m.group(2)} ({m.group(1)}): needs D, QN and CLK")
+        cells.append({"instance": m.group(2), "cell": m.group(1), "D": pins["D"], "QN": pins["QN"],
+                      "tmax_index": len(cells)})
+        if pins["CLK"] in ports and pins["CLK"] not in clocks:
+            clocks.append(pins["CLK"])
+    if not clocks:
+        raise ValueError("Scan netlist without a clock port")
+    return cells, clocks
+
+
+class ScanModel:
+    """Prepared model of a scan netlist, in the model's names.
+
+    ``input_nets`` are the primary inputs (scan ports and clock excluded) plus every
+    flop's QN net; ``output_nets`` are the primary outputs (test_so excluded) plus
+    every flop's D net. Simulation runs on ``inner``, a prepared model of the cut view.
+    """
+
+    def __init__(self, text: str, prepare_inner):
+        cells, clocks = scan_cells_from_netlist(text)
+        self.netlist = text
+        self.cut = cut_view(text, cells, clocks)
+        self.inner = prepare_inner(self.cut.netlist)
+        qn = list(dict.fromkeys(c["QN"] for c in cells))
+        d = list(dict.fromkeys(c["D"] for c in cells))
+        pis = [n for n in self.inner.input_nets if not self.cut.synthetic(n) and n not in qn]
+        pos = [n for n in self.inner.output_nets if not self.cut.synthetic(n) and n not in d]
+        self.input_nets = pis + qn
+        self.output_nets = pos + d
+        self.scan_cells, self.clock_ports = cells, clocks
+
+    @property
+    def instructions(self):
+        """Compiled gates of the cut view without the synthetic cut cells.
+
+        Consumers that walk structure (libatpgllm propagation_signals.SignalGraph)
+        then see QN nets as sources and D nets as sinks, as in the scan test, and
+        never a path through a flop. Compiled once, from the cut netlist.
+        """
+        cached = self.__dict__.get("_instructions")
+        if cached is None:
+            inner = self.inner.__dict__.get("instructions")
+            if not inner:
+                from pathlib import Path as _P
+                from fault_sim import OptimizedNetlist
+                inner = OptimizedNetlist(self.cut.netlist, str(_P(__file__).with_name("sim_config.json")),
+                                         DECL_RE, NAME_RE).instructions
+            qn = set(self.cut.ppi.values())
+            keep = []
+            for ins in inner:
+                out = ins[1] if len(ins) > 1 else None
+                srcs = list(ins[4].values()) if ins[0] == "gate" else ([ins[2]] if ins[0] == "assign_net" else [])
+                if out is not None and (self.cut.synthetic(str(out)) or (out in qn and any(self.cut.synthetic(str(s)) for s in srcs))):
+                    continue
+                keep.append(ins)
+            self.__dict__["_instructions"] = cached = keep
+        return cached
+
+    def __getattr__(self, name):  # remaining metadata (all_nets, net_aliases, ...) from the cut model
+        if name in ("inner", "cut"):
+            raise AttributeError(name)
+        return getattr(self.inner, name)
+
+
+def run_on_cut(runner, inputs, expected, fault, model: ScanModel, args=(), kwargs=None):
+    """Run a combinational fault-sim runner on the cut view, return results in model names."""
+    import pandas as pd
+    from tetramax_backend import assignment
+    kwargs = dict(kwargs or {})
+    want_rewards = kwargs.get("return_rewards", False)
+    cut = model.cut
+    try:
+        iv = assignment(inputs, model.input_nets, allow_x=True)
+        try:
+            ev = assignment(expected, model.output_nets, allow_x=True)
+        except ValueError:
+            ev = {n: 0 for n in model.output_nets}
+        m = re.fullmatch(r"(sa[01])\s+(.+)", str(fault).strip())
+        if m is None:
+            raise ValueError("Expected one sa0/sa1 fault")
+        net = m.group(2).strip()
+        if net.startswith("pin:") or net in SCAN_PORTS or net in model.clock_ports or cut.synthetic(net):
+            raise ValueError(f"{net} is not a fault site of the scan test (scan ports, clock and flop pins are set by the scan procedure)")
+        ci = cut.to_cut_inputs(iv)
+        ce = {}
+        for n in model.inner.output_nets:
+            ce[n] = ev.get(cut.ppo[n], 0) if n in cut.ppo else ev.get(n, 0)
+    except (ValueError, TypeError, SyntaxError) as exc:
+        frame = pd.DataFrame([{"error": str(exc)}])
+        return (frame, {"invalid_request": True}) if want_rewards else frame
+    result = runner(ci, ce, fault, model.inner, *args, **kwargs)
+    frame, rewards = result if want_rewards else (result, None)
+    if isinstance(frame, pd.DataFrame) and "error" not in frame.columns:
+        attrs = dict(frame.attrs)
+        frame = frame[[not cut.synthetic(str(i)) for i in frame.index]].copy()
+        frame.attrs.update(attrs)
+        if "PIs" in frame.columns:
+            frame["PIs"] = frame.index.isin(model.input_nets)
+        if "POs" in frame.columns:
+            frame["POs"] = frame.index.isin(model.output_nets)
+        sim = (rewards or {}).get("simulation_result") or frame.attrs.get("simulation_result")
+        if isinstance(sim, dict) and "values" in sim:
+            sim = dict(sim, values={k: v for k, v in sim["values"].items() if not cut.synthetic(k)},
+                       inputs=list(model.input_nets), outputs=list(model.output_nets))
+            frame.attrs["simulation_result"] = sim
+            if rewards is not None and "simulation_result" in rewards:
+                rewards = dict(rewards, simulation_result=sim)
+    return (frame, rewards) if want_rewards else frame
