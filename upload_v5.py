@@ -323,6 +323,154 @@ def push(args):
     print(f"uploaded {staging} to {args.repo}")
 
 
+# ----------------------------------------------------------------------------- card
+
+def card(args):
+    import pandas as pd
+    v5, stats_dir = Path(args.v5), Path(args.stats)
+    m = json.loads((v5 / "split_manifest.json").read_text())
+    summ = json.loads((stats_dir / "stats_summary.json").read_text())
+    P = pd.concat([pd.read_parquet(f) for f in sorted((stats_dir / "problems").glob("*.parquet"))])
+    C = pd.concat([pd.read_parquet(f) for f in sorted((stats_dir / "circuits").glob("*.parquet"))])
+    splits, levels = m["splits"], m["difficulty"]["labels"]
+    kr, rc = m["kind_row_counts"], m["row_counts"]
+    seqc = C[C.circuit_kind == "sequential"]
+    seqp = P[P.circuit_kind == "sequential"]
+    def cc(kind, s):
+        return int(((C.circuit_kind == kind) & (C.split == s)).sum())
+    rows_t = ["| split | rows (combinational) | rows (sequential) | rows total | circuits (comb.) | circuits (seq.) |",
+              "|---|---|---|---|---|---|"]
+    rows_t += [f"| {s} | {kr[s]['combinational']:,} | {kr[s]['sequential']:,} | {rc[s]:,} | {cc('combinational', s):,} | {cc('sequential', s):,} |" for s in splits]
+    dif_t = ["| split | " + " | ".join(f"`{l}`" for l in levels) + " |", "|---" * (len(levels) + 1) + "|"]
+    for s in splits:
+        g = seqp[seqp.split == s]
+        dif_t.append(f"| {s} | " + " | ".join(f"{int((g.difficulty == l).sum()):,}" for l in levels) + " |")
+    loc = seqp.location_class.value_counts()
+    def over(df, lim):
+        return f"{(df.prompt_tokens > lim).mean():.1%}"
+    tok_t = ["| kind | problems | > 8,192 tokens | > 14,336 tokens | median |", "|---|---|---|---|---|"]
+    for kind in ("combinational", "sequential"):
+        g = P[P.circuit_kind == kind]
+        tok_t.append(f"| {kind} | {len(g):,} | {over(g, 8192)} | {over(g, 14336)} | {int(g.prompt_tokens.median()):,} |")
+    ex = seqc.sort_values("gate_count").iloc[len(seqc) // 3]
+    text = f"""---
+license: mit
+pretty_name: ASAP7 Language of Test v5
+language:
+- en
+task_categories:
+- text-generation
+tags:
+- atpg
+- test-generation
+- fault-simulation
+- stuck-at-faults
+- scan
+- dft
+- verilog
+- gate-level-netlist
+- asap7
+size_categories:
+- 1M<n<10M
+configs:
+- config_name: default
+  default: true
+  data_files:
+""" + "".join(f"  - split: {s}\n    path: data/{s}-*\n" for s in splits) + """- config_name: problems
+  data_files:
+""" + "".join(f"  - split: {s}\n    path: problems/{s}-*\n" for s in splits) + """- config_name: circuits
+  data_files:
+""" + "".join(f"  - split: {s}\n    path: circuits/{s}-*\n" for s in splits) + f"""---
+
+# ASAP7 Language of Test v5
+
+Stuck-at test generation problems on ASAP7 (7 nm) gate-level netlists synthesized from FreeSet RTL.
+v5 is v4 (combinational circuits, unchanged rows and splits) plus **{len(seqc):,} full-scan sequential circuits**.
+Every row is one (circuit, fault, ATPG pattern) problem: the netlist, a target stuck-at fault, a test
+that detects it (care bits; `x` = don't care), the expected response and TetraMAX good/bad snapshots.
+
+{chr(10).join(rows_t)}
+
+## Sequential circuits: what the model sees
+
+The netlist is the real scan netlist: mux-scan flip-flops (`SDFH*`, `SDFL*`, and plain `DFF*` cells loaded
+through their D input) in one chain from `test_si` to `test_so`, `test_se` selecting shift mode. A test loads
+every flip-flop through the chain, applies the primary inputs, pulses the clock once and shifts the captured
+values out. In a row:
+
+* `input_vector` names the primary inputs **and each flip-flop's QN net** (the value loaded into it);
+* `expected_output` names the primary outputs **and each flip-flop's D net** (the value it captures);
+* `test_si`, `test_se`, `test_so` and the clock never appear: the scan procedure sets them;
+* a QN net may also be a primary output (RTL `output reg`); setting it loads the flip-flop that drives it.
+
+`system_content` adds a paragraph explaining this, and `user_content` ends with `{{scan_chain}}`, a table of the
+chain in shift order. Example (`{ex['source_module_name']}`):
+
+```
+{ex['scan_chain']}
+```
+
+Simulating these rows needs data_preprocessing at branch `seq-v5` or later: `fault_sim.prepare_netlist` returns a
+`ScanModel` for a scan netlist and both simulators (`fast_fault_sim`, `tetramax_fault_sim`) accept vectors in the
+names above.
+
+## How the sequential half was built
+
+1. FreeSet RTL whose earlier synthesis was sequential with at most 300 cells, 32 flip-flops and one clock
+   (5,587 designs) was synthesized again with full scan: Design Compiler W-2024.09 with the ASAP7 SEQ library
+   patched with Liberty `test_cell` groups (ASAP7 ships none), `compile_ultra -scan`, one chain, registers kept
+   one to one with the RTL. Formality proved every kept netlist equivalent to its RTL with `test_se=0`.
+2. TetraMAX DRC traced the chain; only designs whose chain holds every sequential cell were kept (full scan),
+   again capped at 300 cells and 32 flip-flops, deduplicated by normalized netlist text.
+3. ATPG, stem fault simulation, snapshots and difficulty use the v4 pipeline on an internal *cut view* (each
+   flip-flop replaced by a pseudo input on its QN net and a pseudo output on its D net), then every name is
+   mapped back. Difficulty samples primary inputs and flip-flop states uniformly (65,536 vectors, exhaustive up
+   to 16 inputs).
+4. The cut view was checked against real scan simulation in TetraMAX (load, capture, unload with the DC
+   protocol): random tests, fault-by-fault detection, and sampled built rows, with no disagreement.
+
+Not included: designs with asynchronous set/reset flip-flops, latches or negative-edge flip-flops (no full-scan
+or verified mapping in ASAP7), tristate logic, more than one clock, and faults on the scan path itself
+(SI/SE/chain wiring), which a chain test detects rather than a capture test.
+
+## Splits
+
+v4 circuits keep their v4 split and `circuit_id`. Identity grouping (module name, netlist identity, structure)
+runs over the union; a sequential circuit that joins a v4 group inherits its split, one bridging two v4 splits is
+dropped ({len(m.get('bridging_sequential_dropped', []))} dropped), and new groups are split 7.5% / 15% by size and
+hardest-difficulty strata. The audit (`circuit_split.audit_dataset`) checks that no `circuit_id`, `netlist_id` or
+`module_name` crosses splits.
+
+Sequential problems by difficulty:
+
+{chr(10).join(dif_t)}
+
+Sequential fault sites: {', '.join(f'{k} {v:,}' for k, v in loc.items())}.
+Recomputing every sequential problem's random-pattern probability from the stored netlist reproduces the stored
+label bit for bit ({summ['sequential_p_mismatches']} mismatches over {summ['sequential_problems']:,} problems).
+
+## Prompt length (Granite 4.2 tokenizer, system + user with chat template)
+
+{chr(10).join(tok_t)}
+
+Sequential prompts are longer (netlist plus chain table). Filter with `prompt_tokens` in the `problems` config.
+
+## Configs
+
+* `default`: the rows (v4 columns plus `circuit_kind` and `scan_chain`).
+* `problems`: one row per (circuit, fault): random-pattern activation and propagation, SCOAP, depth,
+  `location_class` (sequential adds `flop_output` and `flop_input`), care bits, `prompt_tokens`.
+* `circuits`: one row per circuit with structure statistics and the implicit-task fields: `netlist`,
+  `scan_cells` and `spf` (sequential), and `atpg_patterns`, the TetraMAX ATPG patterns as
+  `[{{"inputs": ..., "outputs": ...}}]` in the names above.
+
+Built at data_preprocessing `seq-v5`; manifest `split_manifest.json` (`dataset_version` v5, `v5_version`
+`{m.get('v5_version')}`).
+"""
+    Path(args.out).write_text(text)
+    print(f"wrote {args.out}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="stage", required=True)
@@ -334,8 +482,10 @@ def main():
     p = sub.add_parser("push")
     p.add_argument("--v5", required=True); p.add_argument("--stats", required=True); p.add_argument("--staging", required=True)
     p.add_argument("--card", required=True); p.add_argument("--repo", default="chrivasileiou/asap7-language-of-test-v5")
+    p = sub.add_parser("card")
+    p.add_argument("--v5", required=True); p.add_argument("--stats", required=True); p.add_argument("--out", required=True)
     args = ap.parse_args()
-    {"stats": stats, "push": push}[args.stage](args)
+    {"stats": stats, "push": push, "card": card}[args.stage](args)
 
 
 if __name__ == "__main__":
