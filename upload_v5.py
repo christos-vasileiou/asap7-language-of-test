@@ -370,6 +370,13 @@ def card(args):
         g = P[P.circuit_kind == kind]
         tok_t.append(f"| {kind} | {len(g):,} | {over(g, 8192)} | {over(g, 14336)} | {int(g.prompt_tokens.median()):,} |")
     ex = seqc.sort_values("gate_count").iloc[len(seqc) // 3]
+    clock_patch = next((p for p in m.get("patches", []) if p.get("name") == "clock-keys-v1"), None)
+    clock_note = "" if clock_patch is None else (
+        f"5. Clock names (patch `clock-keys-v1`, {clock_patch['rows']:,} rows in {len(clock_patch['shards'])} circuits): "
+        "the clock is the port that drives the flip-flop CLK pins (the SPF\n"
+        "   `ScanMasterClock`). Rows of circuits whose clock is a one-bit bus (`clk[0]`) or a port the synthesis clock\n"
+        "   pattern missed no longer list it as an input; a declared input that feeds nothing (an unused `clk`) is listed\n"
+        "   as `x`. Only names changed: simulation, faults and expected outputs are the same.\n")
     text = f"""---
 license: mit
 pretty_name: ASAP7 Language of Test v5
@@ -445,10 +452,10 @@ names above.
    to 16 inputs).
 4. The cut view was checked against real scan simulation in TetraMAX (load, capture, unload with the DC
    protocol): random tests, fault-by-fault detection, and sampled built rows, with no disagreement.
-
-Not included: designs with asynchronous set/reset flip-flops, latches or negative-edge flip-flops (no full-scan
+{clock_note}
+**Not included: designs with asynchronous set/reset flip-flops, latches or negative-edge flip-flops (no full-scan
 or verified mapping in ASAP7), tristate logic, more than one clock, and faults on the scan path itself
-(SI/SE/chain wiring), which a chain test detects rather than a capture test.
+(SI/SE/chain wiring), which a chain test detects rather than a capture test.**
 
 ## Splits
 

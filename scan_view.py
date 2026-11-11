@@ -133,7 +133,9 @@ def cut_view(scan_netlist: str, scan_cells: list[dict], clock_ports: list[str]) 
     view = CutView(netlist="")
     tied = [p for p in ("test_si", "test_se") if uses.get(p)]
     view.tied = tied
-    drop_ports = set(SCAN_PORTS) | set(clock_ports)
+    # A clock declared as a one-bit bus (input [0:0] clk; .CLK(clk[0])) drops the
+    # whole port: the check above guarantees no other bit of it feeds logic.
+    drop_ports = set(SCAN_PORTS) | {re.sub(r"\[\d+\]$", "", c) for c in clock_ports}
     lines = []
     new_ports = [p for p in ports if p not in drop_ports]
     for k, c in enumerate(sorted(scan_cells, key=lambda c: c["tmax_index"])):
@@ -303,7 +305,8 @@ def scan_cells_from_netlist(text: str) -> tuple[list[dict], list[str]]:
             raise ValueError(f"Unsupported sequential cell {m.group(2)} ({m.group(1)}): needs D, QN and CLK")
         cells.append({"instance": m.group(2), "cell": m.group(1), "D": pins["D"], "QN": pins["QN"],
                       "tmax_index": len(cells)})
-        if pins["CLK"] in ports and pins["CLK"] not in clocks:
+        # A bus-bit clock (clk[0] of input [0:0] clk) is named by its bit, as in info.json.
+        if re.sub(r"\[\d+\]$", "", pins["CLK"]) in ports and pins["CLK"] not in clocks:
             clocks.append(pins["CLK"])
     if not clocks:
         raise ValueError("Scan netlist without a clock port")
