@@ -32,7 +32,7 @@ import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from circuit_split import audit_dataset, digest, file_digest, group_circuits, netlist_identity  # noqa: E402
-from scan_view import SCAN_SYSTEM_HINT, chain_table, cut_view  # noqa: E402
+from scan_view import SCAN_SYSTEM_HINT, chain_table, cut_view, scan_cells_from_netlist  # noqa: E402
 
 SEQ_PREFIX = "s"  # source_module_name = s<example id>_<top>; v4 uses <index>_<top>
 SIZE_BINS = (4, 8, 16, 32, 64, 100, 200, 300)
@@ -68,7 +68,10 @@ def prepare(args):
         row = {"module_name": name, "circuit_dir": str(cdir), "example_id": m["example_id"],
                "num_instances": int(info["total_cell_count"]), "flops": len(info["scan_cells"])}
         try:
-            cv = cut_view((cdir / f"{info['design_name']}.v").read_text(), info["scan_cells"], info["clock_ports"])
+            text = (cdir / f"{info['design_name']}.v").read_text()
+            # The clock is the port driving the flop CLK pins (the SPF ScanMasterClock), as at
+            # runtime; info.json's DC create_clock name can miss it (patch clock-keys-v1).
+            cv = cut_view(text, info["scan_cells"], scan_cells_from_netlist(text)[1])
         except ValueError as error:
             row["rejection"] = f"cut: {error}"
             rejected += 1
@@ -356,7 +359,7 @@ def assemble(args):
         kind_counts[split]["combinational"] += n
         for lv, k in pd.Series(table.column("difficulty").to_pylist()).value_counts().items():
             diff_counts[split][lv] += int(k)
-        shards[rel] = {"sha256": file_digest(output / rel), "rows": n}
+        shards[rel] = {"sha256": file_digest(output / rel), "rows": n, "kind": "combinational"}
     for m in union[len(v4c):]:
         if not m.get("rows"):
             continue
@@ -369,7 +372,7 @@ def assemble(args):
         kind_counts[m["split"]]["sequential"] += m["rows"]
         for lv, k in pd.Series(table.column("difficulty").to_pylist()).value_counts().items():
             diff_counts[m["split"]][lv] += int(k)
-        shards[rel] = {"sha256": file_digest(output / rel), "rows": m["rows"]}
+        shards[rel] = {"sha256": file_digest(output / rel), "rows": m["rows"], "kind": "sequential"}
     circuits_meta = [{k: v for k, v in m.items() if k != "_v4"} for m in union]
     manifest = {k: v for k, v in v4m.items() if k not in ("circuits", "shards", "row_counts", "difficulty_row_counts",
                                                            "circuit_groups", "rejected_circuits")}

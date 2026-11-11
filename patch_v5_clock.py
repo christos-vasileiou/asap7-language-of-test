@@ -22,6 +22,7 @@ name must be a clock of the runtime model, or the shard is refused.
     python patch_v5_clock.py dataset --v5 <dataset dir> --backup <dir> [--apply]
     python patch_v5_clock.py circuits --table <circuits parquet> --backup <dir> [--apply]
     python patch_v5_clock.py problems --table <problems parquet> --backup <dir> [--apply]
+    python patch_v5_clock.py shard-kinds --v5 <dataset dir> --backup <dir> [--apply]
 
 The stats tables (upload_v5.py stats) count inputs from the vectors, so
 ``circuits`` also fixes ``num_inputs`` and ``input_bits_total`` and records the
@@ -277,6 +278,33 @@ def cmd_problems(args) -> int:
     return 0
 
 
+def cmd_shard_kinds(args) -> int:
+    """Record each shard's ``circuit_kind`` in ``split_manifest.json`` (``shards[name]["kind"]``),
+    so training orders the kinds without opening every shard footer."""
+    import pyarrow.parquet as pq
+    root = Path(args.v5)
+    manifest_path = root / "split_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    counts = {}
+    for name, entry in manifest["shards"].items():
+        column = pq.ParquetFile(root / name).read_row_group(0, columns=["circuit_kind"]).column(0).to_pylist()
+        kinds = set(column)
+        if len(kinds) != 1:
+            raise ValueError(f"{name} holds kinds {sorted(kinds)}")
+        entry["kind"] = kinds.pop()
+        counts[entry["kind"]] = counts.get(entry["kind"], 0) + entry["rows"]
+    want = {k: sum(v.get(k, 0) for v in manifest["kind_row_counts"].values()) for k in counts}
+    if counts != want:
+        raise ValueError(f"kind rows {counts} differ from kind_row_counts {want}")
+    print(f"shard kinds: {counts}")
+    if args.apply:
+        shutil.copy2(manifest_path, Path(args.backup) / "split_manifest.json.before_shard_kinds")
+        tmp = manifest_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(manifest, indent=1) + "\n")
+        tmp.replace(manifest_path)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -289,8 +317,13 @@ def main() -> int:
         c.add_argument("--table", required=True)
         c.add_argument("--backup", required=True)
         c.add_argument("--apply", action="store_true")
+    k = sub.add_parser("shard-kinds")
+    k.add_argument("--v5", required=True)
+    k.add_argument("--backup", required=True)
+    k.add_argument("--apply", action="store_true")
     args = ap.parse_args()
-    return {"dataset": cmd_dataset, "circuits": cmd_circuits, "problems": cmd_problems}[args.cmd](args)
+    return {"dataset": cmd_dataset, "circuits": cmd_circuits, "problems": cmd_problems,
+            "shard-kinds": cmd_shard_kinds}[args.cmd](args)
 
 
 if __name__ == "__main__":

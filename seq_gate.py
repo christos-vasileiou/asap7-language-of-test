@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fault_sim import OptimizedNetlist, fast_fault_sim  # noqa: E402
-from scan_view import XOR_SPECS, cut_view, scan_patterns  # noqa: E402
+from scan_view import XOR_SPECS, cut_view, scan_cells_from_netlist, scan_patterns  # noqa: E402
 from tetramax_backend import configuration, tcl_word  # noqa: E402
 
 TCL = Path(__file__).resolve().parent / "scripts" / "tmax_scan_sim.tcl"
@@ -46,7 +46,10 @@ class Circuit:
         self.netlist_path = cdir / f"{self.top}.v"
         self.spf = (cdir / f"{self.top}.spf").read_text()
         self.cells = self.info["scan_cells"]
-        self.cut = cut_view(self.netlist_path.read_text(), self.cells, self.info["clock_ports"])
+        # The clock drives the flop CLK pins (the SPF ScanMasterClock); info.json's DC
+        # create_clock name can differ (patch clock-keys-v1).
+        self.clocks = scan_cells_from_netlist(self.netlist_path.read_text())[1]
+        self.cut = cut_view(self.netlist_path.read_text(), self.cells, self.clocks)
         self.model = OptimizedNetlist(self.cut.netlist, str(SIM_CONFIG), DECL_RE, NAME_RE)
         # `assign a = b;` aliases have no native driver; fault the stem, as the runtime
         # simulator does (tmax_vector_fault_sim.tcl resolves POs to their stem driver).
@@ -105,7 +108,7 @@ def calibrate(circuits: list[Circuit], n_tests: int, seed: int) -> dict:
     for c in circuits:
         rng = random.Random(f"{seed}:{c.dir.name}")
         tests = [c.random_test(rng)[:2] for _ in range(n_tests)]
-        clock = c.info["clock_ports"][0]
+        clock = c.clocks[0]
         ok = set()
         for shift, ls, us in itertools.product(("far", "near"), XOR_SPECS, XOR_SPECS):
             r = run_tmax(c, scan_patterns(c.spf, c.cells, tests, clock, shift, ls, us))
@@ -123,7 +126,7 @@ def check(circuits: list[Circuit], conv: tuple, n_tests: int, n_faults: int, see
     out = {"circuits": 0, "good_fail": [], "fault_checks": 0, "fault_mismatch": [], "errors": []}
     for c in circuits:
         rng = random.Random(f"{seed}:{c.dir.name}")
-        clock = c.info["clock_ports"][0]
+        clock = c.clocks[0]
         tests = [c.random_test(rng) for _ in range(n_tests)]
         r = run_tmax(c, scan_patterns(c.spf, c.cells, [t[:2] for t in tests], clock, shift, ls, us))
         out["circuits"] += 1
@@ -177,7 +180,7 @@ def check_rows(v5_seq: Path, staging: Path, conv: tuple, per_circuit: int, seed:
             row = frame.iloc[i]
             iv, eo = json.loads(row["input_vector"]), json.loads(row["expected_output"])
             stuck, net = row["fault"].split(None, 1)
-            stil = scan_patterns(c.spf, c.cells, [(iv, eo)], c.info["clock_ports"][0], shift, ls, us)
+            stil = scan_patterns(c.spf, c.cells, [(iv, eo)], c.clocks[0], shift, ls, us)
             r = run_tmax(c, stil, net, int(stuck[2]))
             out["rows"] += 1
             if r.get("error"):
