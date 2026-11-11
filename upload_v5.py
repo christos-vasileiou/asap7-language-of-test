@@ -435,9 +435,10 @@ or verified mapping in ASAP7), tristate logic, more than one clock, and faults o
 
 ## Splits
 
-v4 circuits keep their v4 split and `circuit_id`. Identity grouping (module name, netlist identity, structure)
-runs over the union; a sequential circuit that joins a v4 group inherits its split, one bridging two v4 splits is
-dropped ({len(m.get('bridging_sequential_dropped', []))} dropped), and new groups are split 7.5% / 15% by size and
+v4 circuits keep their v4 split and `circuit_id`. Sequential circuits are grouped among themselves on module name,
+netlist identity and structure. A group that shares any of these with a v4 circuit takes that circuit's v4 split;
+a member that would carry a v4 identity into another split is dropped
+({len(m.get('sequential_dropped_for_v4_identity', []))} dropped); the remaining groups are split 7.5% / 15% by size and
 hardest-difficulty strata. The audit (`circuit_split.audit_dataset`) checks that no `circuit_id`, `netlist_id` or
 `module_name` crosses splits.
 

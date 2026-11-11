@@ -17,6 +17,7 @@ Stages (sequential half):
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import multiprocessing as mp
 import random
@@ -257,50 +258,86 @@ def assemble(args):
     for m in v4c:
         m.setdefault("circuit_kind", "combinational")
     union = [dict(m, _v4=True) for m in v4c] + [dict(m, _v4=False) for m in seq]
-    v4_ids = [m.get("circuit_id") for m in v4c]
-    group_circuits(union)  # rewrites circuit_id for every member of the union
-    comp = {}
-    for m in union:
-        comp.setdefault(m["circuit_id"], []).append(m)
-    rng_seed = args.seed
-    assignment_new, dropped = {}, []
+    keys = ("module_name", "netlist_id", "structure_id")  # the identities group_circuits joins on
+    # The split of every v4 identity value. A v4 group never spans splits; rejected v4
+    # circuits carry their group's circuit_id and so its split.
+    v4_group_split = {m["circuit_id"]: m["split"] for m in v4c if m.get("rows") and m.get("split")}
+    v4_key_split = {}
+    for m in v4c:
+        s = v4_group_split.get(m.get("circuit_id"))
+        for k in keys:
+            if s and m.get(k):
+                v4_key_split.setdefault((k, m[k]), set()).add(s)
+    if any(len(v) > 1 for v in v4_key_split.values()):
+        raise ValueError("A v4 identity spans two splits")
+
+    def direct(m):
+        """Splits forced on m by the v4 circuits it shares an identity with."""
+        return {next(iter(v4_key_split[(k, m[k])])) for k in keys if m.get(k) and (k, m[k]) in v4_key_split}
+
+    def seq_groups(members):
+        parent = list(range(len(members)))
+        def root(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+        first = {}
+        for i, m in enumerate(members):
+            for k in keys:
+                if m.get(k):
+                    j = first.setdefault((k, m[k]), i)
+                    parent[root(i)] = root(j)
+        out = {}
+        for i, m in enumerate(members):
+            out.setdefault(root(i), []).append(m)
+        return list(out.values())
+
+    # Sequential circuits are grouped among themselves. A group takes the split its
+    # direct v4 matches force. When those disagree, the members forcing a minority
+    # split are dropped and the rest regrouped, so only circuits that would carry a
+    # v4 identity across splits are lost (not every member of a large union component).
+    active = [m for m in union[len(v4c):] if m.get("rows")]
+    dropped = []
+    while True:
+        conflict = False
+        for g in seq_groups(active):
+            need = Counter(s for m in g for s in direct(m))
+            if len(need) > 1:
+                keep = sorted(need, key=lambda s: (-need[s], SPLITS.index(s)))[0]
+                for m in g:
+                    if direct(m) - {keep}:
+                        m["rejection"], m["rows"] = f"would carry a v4 {sorted(direct(m))} identity into {keep}", 0
+                        dropped.append(m["module_name"])
+                conflict = True
+        active = [m for m in active if m.get("rows")]
+        if not conflict:
+            break
     strata = {}
-    for cid, members in comp.items():
-        old = [m for m in members if m["_v4"] and m.get("rows")]
-        splits = {m["split"] for m in old}
-        new = [m for m in members if not m["_v4"] and m.get("rows")]
-        if not new:
+    groups = seq_groups(active)
+    for g in groups:
+        cid = digest("\n".join(sorted({m["netlist_id"] for m in g})))
+        need = {s for m in g for s in direct(m)}
+        for m in g:
+            m["circuit_id"] = m["v5_group_id"] = cid
+        if need:
+            for m in g:
+                m["split"], m["split_source"] = next(iter(need)), "inherited_from_v4_identity"
             continue
-        if len(splits) > 1:
-            for m in new:
-                m["rejection"], m["rows"] = f"bridges v4 splits {sorted(splits)}", 0
-                dropped.append(m["module_name"])
-            continue
-        if splits:
-            inherited = next(iter(splits))
-            for m in new:
-                m["split"] = inherited
-            continue
-        size = _size_bin(max(m["num_instances"] for m in new))
-        hardest = max(LEVELS.index(lv) for m in new for lv in LEVELS if m["faults"].get(lv))
-        strata.setdefault((size, hardest), []).append(cid)
+        size = _size_bin(max(m["num_instances"] for m in g))
+        hardest = max(LEVELS.index(lv) for m in g for lv in LEVELS if m["faults"].get(lv))
+        strata.setdefault((size, hardest), []).append((cid, g))
     fractions = {"validation": args.validation_fraction, "test": args.test_fraction}
     for members in strata.values():
-        members.sort(key=lambda c: digest(f"{rng_seed}:{c}"))
-        for j, cid in enumerate(members):
+        members.sort(key=lambda cg: digest(f"{args.seed}:{cg[0]}"))
+        for j, (cid, g) in enumerate(members):
             q = (j + 0.5) / len(members)
             split = "test" if q < fractions["test"] else "validation" if q < fractions["test"] + fractions["validation"] else "train"
-            for m in comp[cid]:
-                if not m["_v4"] and m.get("rows"):
-                    m["split"] = split
+            for m in g:
+                m["split"], m["split_source"] = split, "stratified_new_group"
     # v4 circuits keep their published circuit_id and split.
-    for m, old_id in zip(union[:len(v4c)], v4_ids):
-        m["v5_group_id"], m["circuit_id"] = m["circuit_id"], old_id
-    for m in union[len(v4c):]:
-        m["v5_group_id"] = m["circuit_id"]
-        v4_members = [x for x in comp[m["v5_group_id"]] if x["_v4"] and x.get("circuit_id")]
-        if v4_members:
-            m["circuit_id"] = v4_members[0]["circuit_id"]
+    for m in union[:len(v4c)]:
+        m["v5_group_id"] = m.get("circuit_id")
     (output / "INCOMPLETE").parent.mkdir(parents=True)
     (output / "INCOMPLETE").write_text("Do not train from this directory until assembly succeeds.\n")
     counts = {s: 0 for s in SPLITS}
@@ -342,14 +379,15 @@ def assemble(args):
         sequential_source=str((build / "seq_source.csv").resolve()),
         sequential_source_sha256=file_digest(build / "seq_source.csv"),
         sequential_split_seed=args.seed, sequential_split_fractions=fractions,
-        split_policy="v4 circuits keep their v4 split and circuit_id; sequential circuits joined to a v4 group "
-                     "inherit its split, those bridging two v4 splits are dropped, new groups are split by "
-                     "(size bin, hardest difficulty) strata",
+        split_policy="v4 circuits keep their v4 split and circuit_id. Sequential circuits are grouped among "
+                     "themselves on module_name, netlist_id and structure_id; a group sharing an identity with v4 "
+                     "takes that v4 split, members that would carry a v4 identity of another split are dropped, "
+                     "and the remaining groups are split by (size bin, hardest difficulty) strata",
         row_counts=counts, difficulty_row_counts=diff_counts, kind_row_counts=kind_counts,
         circuit_groups={s: len({m["circuit_id"] for m in circuits_meta if m.get("rows") and m.get("split") == s}) for s in SPLITS},
         sequential_circuits={s: sum(1 for m in union[len(v4c):] if m.get("rows") and m.get("split") == s) for s in SPLITS},
         rejected_circuits=sum(1 for m in circuits_meta if not m.get("rows")),
-        bridging_sequential_dropped=dropped, circuits=circuits_meta, shards=shards)
+        sequential_dropped_for_v4_identity=dropped, circuits=circuits_meta, shards=shards)
     (output / "split_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (output / "INCOMPLETE").unlink()
     try:
@@ -358,7 +396,7 @@ def assemble(args):
         (output / "INCOMPLETE").write_text("Final audit failed.\n")
         raise
     print(json.dumps({"row_counts": counts, "kind_row_counts": kind_counts, "sequential_circuits": manifest["sequential_circuits"],
-                      "bridging_dropped": len(dropped)}, indent=1))
+                      "dropped_for_v4_identity": len(dropped)}, indent=1))
 
 
 def main():
