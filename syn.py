@@ -64,7 +64,11 @@ from utils import best_match
 # --------------------------------------------------------------------------------------
 
 # Path to the TCL script that drives Synopsys Design Compiler (next to this file)
-TCL_SCRIPT_PATH = _SYN_SCRIPT_DIR / "scripts" / "syn.tcl"
+# v5 sequential half: SYN_SCAN=1 runs full-scan synthesis (scripts/syn_scan.tcl) with the
+# scan-patched SEQ library (SCAN_SEQ_DB, built by scan_lib.py). Off by default, so the
+# combinational flow is unchanged.
+SYN_SCAN = os.environ.get("SYN_SCAN", "").strip().lower() in ("1", "true", "yes")
+TCL_SCRIPT_PATH = _SYN_SCRIPT_DIR / "scripts" / ("syn_scan.tcl" if SYN_SCAN else "syn.tcl")
 FORMALITY_SCRIPT_PATH = _SYN_SCRIPT_DIR / "scripts" / "formality.tcl"
 
 DC_TIMEOUT_SECONDS = 600       # 10 min per synthesis run
@@ -90,7 +94,15 @@ for cat in CATEGORIES:
     if pick:
         _DB_LIST.append(pick)
 
-DEFAULT_DBS = " ".join(_DB_LIST)
+if SYN_SCAN:
+    _scan_seq_db = os.environ.get("SCAN_SEQ_DB", "").strip()
+    if not _scan_seq_db or not Path(_scan_seq_db).is_file():
+        sys.exit("SYN_SCAN=1 needs SCAN_SEQ_DB=<scan-patched SEQ .db> (see scan_lib.py)")
+    _DB_LIST = [d for d in _DB_LIST if "_SEQ_" not in Path(str(d)).name] + [_scan_seq_db]
+    if shutil.which("fm_shell") is None:
+        sys.exit("SYN_SCAN=1 needs fm_shell on PATH: unverified scan netlists are not kept")
+
+DEFAULT_DBS = " ".join(str(d) for d in _DB_LIST)
 
 # -----------------------------------------------------------------------------
 # Command-line interface – lets Slurm job-array instances control their slice
@@ -122,7 +134,19 @@ parser.add_argument(
     help="Index of this job within the stride (0-based)",
 )
 
+parser.add_argument(
+    "--example-ids",
+    type=str,
+    default=None,
+    help="JSON file with a list of dataset indices to synthesize (others are skipped)",
+)
+
 args = parser.parse_args()
+
+EXAMPLE_IDS: Optional[Set[int]] = None
+if args.example_ids:
+    with open(args.example_ids, encoding="utf-8") as fr:
+        EXAMPLE_IDS = {int(i) for i in json.load(fr)}
 
 # Maximum parallel synthesis jobs to spawn on this node
 MAX_WORKERS = int(args.workers) or (os.cpu_count() or 1)
@@ -148,7 +172,7 @@ ds = load_dataset(dataset_dict[DATASET], split="train", streaming=True)
 # Directory where we cache the generated RTL source files and synthesis outputs.
 # OUTPUT_ROOT is per syn.py *rank* (e.g. one Slurm task per node → work_0 … work_{STRIDE-1}).
 # All ProcessPoolExecutor workers in that process share this same OUTPUT_ROOT.
-OUTPUT_PATH = (_SYN_SCRIPT_DIR.parent / "data" / DATASET).resolve()
+OUTPUT_PATH = Path(os.environ.get("SYN_OUTPUT_PATH") or (_SYN_SCRIPT_DIR.parent / "data" / DATASET)).resolve()
 OUTPUT_ROOT = OUTPUT_PATH / f"work_{PROCID}"
 OUTPUT_ROOT.mkdir(exist_ok=True, parents=True)
 
@@ -212,6 +236,9 @@ def _prepare_env(rtl_path: Path, top_name: Optional[str] = None,
     """
     env = os.environ.copy()
     env.setdefault("DBS", DEFAULT_DBS)
+    if SYN_SCAN:
+        # Formality checks mission mode: scan enable held at 0 in the implementation.
+        env.setdefault("FM_IMPL_CONSTANTS", "test_se=0")
     env.setdefault("REPORTS_DIR", str(rtl_path / "reports"))
     env.setdefault("RESULTS_DIR", str(rtl_path / "results"))
     # Always provide the RTL path & basic synthesis settings
@@ -403,9 +430,14 @@ def _run_formality(rtl_dir: Path, top_name: str, example_id: int,) -> Optional[b
         log_content = subprocess.run(cmd, check=True, env=fm_env, capture_output=True, timeout=FM_TIMEOUT_SECONDS)
         # Check if verification passed by examining the log
         # Formality returns 0 on success, but we should also check the log for verification status
+        stdout = log_content.stdout.decode("utf-8", errors="replace")
+        # Always keep the transcript: it is the only place the verdict is printed.
+        (rtl_dir / "formality_stdout.log").write_text(stdout)
         if not log_file.exists():
-            log_file.write_text(log_content.stdout.decode("utf-8"))
-        is_failed = log_content.returncode != 0 or "Verification FAILED" in log_content.stdout.decode("utf-8")
+            log_file.write_text(stdout)
+        # Formality echoes the sourced script, so the text 'puts "Verification FAILED"'
+        # appears even on success. Require the verdict line itself.
+        is_failed = log_content.returncode != 0 or re.search(r"^Verification SUCCEEDED", stdout, re.M) is None
         info: Dict[str, Any] = {}
         if json_file.exists():
             with open(json_file, "r") as fr:
@@ -595,6 +627,11 @@ if __name__ == "__main__":
             if _shutdown_requested.is_set():
                 shutdown_wait = False
                 break
+            if EXAMPLE_IDS is not None:
+                if idx > max(EXAMPLE_IDS, default=-1):
+                    break
+                if idx not in EXAMPLE_IDS:
+                    continue
             if idx % STRIDE != PROCID:
                 continue
             # Skip examples already completed in any previous run

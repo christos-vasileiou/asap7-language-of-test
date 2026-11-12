@@ -477,6 +477,10 @@ def fast_fault_sim(
       If True return ``(DataFrame, reward_dict)`` instead of just
       the DataFrame.
   """
+  from scan_view import ScanModel, run_on_cut
+  if isinstance(optimized_netlist, ScanModel):
+    return run_on_cut(fast_fault_sim, input_nets_and_vector, expected_output_nets_and_vector, fault,
+                      optimized_netlist, (gate_func,), {"module_name": module_name, "return_rewards": return_rewards})
   # ---- Parse fault --------------------------------------------------
   FAULT_RE = re.compile(r"sa(\d)\s*(.*)")
   try:
@@ -768,6 +772,11 @@ def _use_tetramax_backend() -> bool:
 
 
 def prepare_netlist(verilog_text, gate_func=None, decl_re=None, name_re=None):
+  # v5 full-scan netlists: a ScanModel in the model's names over the cut view
+  # (scan_view.py). Combinational (v4) netlists are unchanged.
+  from scan_view import ScanModel, is_scan_netlist
+  if is_scan_netlist(verilog_text):
+    return ScanModel(verilog_text, lambda cut: prepare_netlist(cut, gate_func, decl_re, name_re))
   if _use_tetramax_backend():
     from tetramax_backend import SimulationNetlist
     return SimulationNetlist(verilog_text)
@@ -890,6 +899,11 @@ def tetramax_fault_sim(input_nets_and_vector, expected_output_nets_and_vector, f
                       optimized_netlist, gate_func=None, *, module_name=None,
                       return_rewards=False, cancel=None, **legacy):
   """Use native TetraMAX for BOTH detection and the model's good/bad values."""
+  from scan_view import ScanModel, run_on_cut
+  if isinstance(optimized_netlist, ScanModel):
+    return run_on_cut(tetramax_fault_sim, input_nets_and_vector, expected_output_nets_and_vector, fault,
+                      optimized_netlist, (gate_func,), {"module_name": module_name, "return_rewards": return_rewards,
+                                                        "cancel": cancel, **legacy})
   from tetramax_backend import make_request, simulate, as_frame
   if any(legacy.get(k) is not None for k in ('tetramax_simulator', 'detected_faults')):
     raise ValueError("Offline fault lists cannot substitute for a live vector simulation")

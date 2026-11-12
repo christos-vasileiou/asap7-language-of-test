@@ -10,6 +10,11 @@
 remove_container r
 remove_container i
 
+# Optional DC guidance (SVF_FILE), used by the scan flow (syn_scan.tcl writes <top>.svf).
+if { [info exists env(SVF_FILE)] && [file exists $env(SVF_FILE)] } {
+    set_svf $env(SVF_FILE)
+}
+
 # Read original RTL as reference (r = reference, the golden design)
 set rtl_file [file join $env(RTL_PATH) design.v]
 if { [catch { read_verilog -container r -libname WORK -05 $rtl_file } err_msg] } {
@@ -25,6 +30,16 @@ if { [catch { read_verilog -container i -libname WORK -05 $env(SYNTHESIZED_FILE)
     exit 1
 }
 set_top i:/WORK/$env(DESIGN)
+
+# Optional: hold implementation-only test ports constant (scan netlists, v5).
+# FM_IMPL_CONSTANTS is a space-separated list of port=value, e.g. "test_se=0".
+if { [info exists env(FM_IMPL_CONSTANTS)] } {
+    foreach pv [split [string trim $env(FM_IMPL_CONSTANTS)] " "] {
+        if { $pv eq "" } { continue }
+        lassign [split $pv "="] port value
+        set_constant -type port i:/WORK/$env(DESIGN)/$port $value
+    }
+}
 
 set verification_failing_point_limit 1
 
