@@ -37,7 +37,10 @@ def write_vector_stil(path: Path, pi_order: Sequence[str], values: Mapping[str, 
     measures = "H" * len(po_order) if outputs is None else "".join(wave[outputs[n]] for n in po_order)
     signals = "\n".join(f"  {_stil_quote(n)} {direction};"
                         for names, direction in [(pi_order, "In"), (po_order, "Out")] for n in names)
-    groups = "\n".join(f'  "{group}" = \'{" + ".join(_stil_quote(n) for n in names)}\';'
+    # One signal per line. The O-2018 reader refuses any line over 50,000
+    # characters (M18), and a group of a few thousand ports on one line passes it.
+    plus = " +\n    "
+    groups = "\n".join(f'  "{group}" = \'{plus.join(_stil_quote(n) for n in names)}\';'
                        for group, names in [("_pi", pi_order), ("_po", po_order)])
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

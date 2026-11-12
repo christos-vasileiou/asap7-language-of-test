@@ -62,6 +62,23 @@ def test_stil_preserves_single_literal_backslash_in_port_names(tmp_path):
     assert "\"_pi\" = '" + r'"\1_pad"' + "';" in text
 
 
+def test_stil_signal_groups_stay_under_the_reader_line_limit(tmp_path):
+    # TetraMAX O-2018 rejects a line over 50,000 characters (M18). The widest
+    # v5 netlist has 4,181 inputs, and its group on one line was 81,953.
+    from tetramax_stil import write_vector_stil
+    inputs = [f'cfg_vf_tph_st_mode[{i}]' for i in range(4200)]
+    outputs = [f'cfg_mgmt_addr[{i}]' for i in range(400)]
+    path = tmp_path/'vector.stil'
+    write_vector_stil(path, inputs, {n: i % 2 for i, n in enumerate(inputs)}, outputs)
+    text = path.read_text()
+    assert max(map(len, text.splitlines())) < 50000
+    # Only the line breaks changed: the group expressions name the same
+    # signals in the same order.
+    flat = ' '.join(text.split())
+    for group, names in [('_pi', inputs), ('_po', outputs)]:
+        assert f'"{group}" = \'' + ' + '.join(f'"{n}"' for n in names) + "';" in flat
+
+
 def test_stil_marks_dont_care_inputs_unknown(tmp_path):
     from tetramax_stil import pi_bit_string, write_vector_stil
     assert pi_bit_string(['a','b','c'], {'a':1,'b':'x','c':0}) == '1N0'
