@@ -11,6 +11,15 @@
 remove_container r
 remove_container i
 
+# ITC'99 VHDL raises two RTL interpretation messages that stop Formality before it
+# verifies: FMR_ELAB-147 (an array index may leave its range) and FMR_ELAB-149 (an
+# integer target range is a subset of the assigned range). DC synthesizes these designs.
+# The benchmark notes say the RTL is syntactically correct but not guaranteed to be
+# functionally meaningful. Formality suggests these two filters itself. Only these two
+# codes are downgraded to warnings, every other message still stops the check.
+set_mismatch_message_filter -warn FMR_ELAB-147
+set_mismatch_message_filter -warn FMR_ELAB-149
+
 # Optional DC guidance (SVF_FILE), used by the scan flow (syn_scan.tcl writes <top>.svf).
 if { [info exists env(SVF_FILE)] && [file exists $env(SVF_FILE)] } {
     set_svf $env(SVF_FILE)
