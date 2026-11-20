@@ -62,7 +62,7 @@ for lane in "${lanes[@]}"; do
 done
 wait
 mkdir -p "$T/rows/validation"
-for d in "$T"/rows_[0-9]*; do
+for d in "$T"/rows_[0-9]*/; do
     cp "$d"/validation/*.parquet "$T/rows/validation/" 2>/dev/null || true
     cat "$d/circuits.jsonl" >> "$T/rows/circuits.jsonl"
 done
