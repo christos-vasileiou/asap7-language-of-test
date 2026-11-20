@@ -288,6 +288,16 @@ def build_circuit(index: int, record: dict, src: dict, args, gate_func, decl_re,
         info.update(netlist_id=comb_id, structure_id=structure(record["netlist"])[0], faults=len(sample),
                     comb_rows=len(comb), seconds=round(time.time() - t0, 1))
         return info, None, comb
+    if args.seq_only:
+        # The combinational version comes from its own source (ITC'99 bNN_C.bench), not from the cut.
+        seq = to_scan_view(frame.copy(), smap)
+        seq_id = netlist_identity(smap.scan_netlist)
+        seq["netlist_id"] = seq_id
+        seq["circuit_id"] = digest(seq_id)
+        info.update(cut_netlist_id=netlist_identity(record["netlist"]), netlist_id=seq_id,
+                    structure_id=structure(record["netlist"])[0], faults=len(sample), seq_rows=len(seq),
+                    seconds=round(time.time() - t0, 1))
+        return info, seq, None
     comb, comb_netlist, comb_errors = combinational_rows(frame, record, src, gate_func, decl_re, name_re)
     info["comb_check_failures"] = comb_errors
     if comb_errors:
@@ -323,6 +333,8 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--only", nargs="*", default=None, help="source module names to build")
     ap.add_argument("--tag", default="", help="prefix of the parquet file names, so sets can share a directory")
+    ap.add_argument("--seq-only", action="store_true",
+                    help="scan sources: write the sequential rows only (the combinational version has its own source)")
     args = ap.parse_args()
 
     sources = {s["module_name"]: s for s in map(json.loads, (args.build / "seq_source.jsonl").read_text().splitlines())
