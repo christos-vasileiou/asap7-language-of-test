@@ -19,6 +19,10 @@ remove_container i
 # codes are downgraded to warnings, every other message still stops the check.
 set_mismatch_message_filter -warn FMR_ELAB-147
 set_mismatch_message_filter -warn FMR_ELAB-149
+# b15 and its copies in b17, b18 and b19 add two more of the same kind: FMR_ELAB-146 (an
+# out-of-range write is possible) and FMR_ELAB-153 (a multiplication may overflow).
+set_mismatch_message_filter -warn FMR_ELAB-146
+set_mismatch_message_filter -warn FMR_ELAB-153
 
 # Optional DC guidance (SVF_FILE), used by the scan flow (syn_scan.tcl writes <top>.svf).
 if { [info exists env(SVF_FILE)] && [file exists $env(SVF_FILE)] } {
