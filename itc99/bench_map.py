@@ -234,6 +234,12 @@ def main() -> int:
     (args.out / "results" / f"{args.top}.v").write_text(text)
     (args.out / "design.v").write_text(reference(b, args.top, args.sequential))
     (args.out / "top.txt").write_text(args.top + "\n")
+    if args.sequential:
+        # The ASAP7 scan flop stores its inverted state (QN), the reference register the state,
+        # so Formality pairs every flop with its reference register as inverted.
+        (args.out / "fm_match.tcl").write_text("".join(
+            f"set_user_match -inverted r:/WORK/{args.top}/{c['instance']} i:/WORK/{args.top}/{c['instance']}\n"
+            for c in info["scan_cells"]))
     info["source"] = str(args.bench)
     (args.out / "results" / f"{args.top}_info.json").write_text(json.dumps(info, indent=2))
     print(json.dumps({k: info[k] for k in ("design_name", "total_cell_count", "bench_gates", "bench_dffs",
