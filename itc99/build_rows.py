@@ -102,6 +102,12 @@ class _Run:
             process = subprocess.run([binary, "-shell", "-nostartup", str(TCL)], cwd=run, capture_output=True,
                                      text=True, timeout=self.timeout,
                                      env={**os.environ, "REQUEST_FILE": str(run / "request.tcl")})
+        if (run / "error.txt").exists() or process.returncode:
+            keep = os.environ.get("ITC99_KEEP_FAILED_RUNS")
+            if keep:  # keep the run directory (request, logs) for debugging
+                import shutil
+                shutil.copytree(run, Path(keep) / run.name, dirs_exist_ok=True)
+                (Path(keep) / run.name / "stdout.txt").write_text(process.stdout + "\n" + process.stderr)
         if (run / "error.txt").exists():
             raise ValueError(f"TetraMAX: {(run / 'error.txt').read_text().strip()[:500]}")
         if process.returncode or re.search(r"^\s*Error:", process.stdout, re.M):
@@ -201,13 +207,16 @@ def build_circuit(index: int, record: dict, src: dict, args, gate_func, decl_re,
     if list(mapping.patterns) != list(range(n)):
         raise ValueError("STIL pattern labels are not 0..n-1 in file order")
     module_name, _ = verify_module_name(record["netlist"], name)
-    smap = _ScanMap(src)
+    # A purely combinational source (ISCAS'85) has no flops, no cut and no scan view.
+    pure = src.get("circuit_kind") == "combinational"
+    smap = None if pure else _ScanMap(src)
     info = {"index": index, "source_module_name": name, "module_name": module_name, "patterns": n,
             "num_instances": int(record["num_instances"]), "flops": src["flops"], "itc99_version": ITC99_VERSION,
             "stil_sha256": file_digest(stil_path)}
 
     pool, stems = stem_pool(record["netlist"], stil, n)
-    pool = [f for f in pool if not smap.synthetic(f[1])]
+    if not pure:
+        pool = [f for f in pool if not smap.synthetic(f[1])]
     info["pool"] = len(pool)
     rng = random.Random(digest(f"{args.seed}:{name}"))
     subset = rng.sample(pool, min(args.difficulty_pool, len(pool)))
@@ -269,6 +278,16 @@ def build_circuit(index: int, record: dict, src: dict, args, gate_func, decl_re,
     frame["snapshot"] = "{}"
     frame["module_name"] = module_name
 
+    if pure:
+        comb = frame.copy()
+        comb_id = netlist_identity(record["netlist"])
+        comb["netlist_id"] = comb_id
+        comb["circuit_id"] = digest(comb_id)
+        comb["circuit_kind"] = "combinational"
+        comb["scan_chain"] = None
+        info.update(netlist_id=comb_id, structure_id=structure(record["netlist"])[0], faults=len(sample),
+                    comb_rows=len(comb), seconds=round(time.time() - t0, 1))
+        return info, None, comb
     comb, comb_netlist, comb_errors = combinational_rows(frame, record, src, gate_func, decl_re, name_re)
     info["comb_check_failures"] = comb_errors
     if comb_errors:
@@ -303,6 +322,7 @@ def main() -> int:
     ap.add_argument("--max-patterns", type=int, default=16)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--only", nargs="*", default=None, help="source module names to build")
+    ap.add_argument("--tag", default="", help="prefix of the parquet file names, so sets can share a directory")
     args = ap.parse_args()
 
     sources = {s["module_name"]: s for s in map(json.loads, (args.build / "seq_source.jsonl").read_text().splitlines())
@@ -321,12 +341,15 @@ def main() -> int:
                 continue
             try:
                 info, seq, comb = build_circuit(index, record, sources[name], args, gate_func, decl_re, name_re)
-            except (ValueError, RuntimeError, KeyError, subprocess.TimeoutExpired) as error:
+            except (ValueError, RuntimeError, KeyError, OSError, subprocess.TimeoutExpired) as error:
                 info, seq, comb = {"index": index, "source_module_name": name,
                                    "rejection": f"{type(error).__name__}: {error}"}, None, None
             if seq is not None:
-                pq.write_table(pa.Table.from_pandas(seq, preserve_index=False), split_dir / f"seq-{index:05d}.parquet")
-                pq.write_table(pa.Table.from_pandas(comb, preserve_index=False), split_dir / f"comb-{index:05d}.parquet")
+                pq.write_table(pa.Table.from_pandas(seq, preserve_index=False),
+                               split_dir / f"seq-{args.tag}{index:05d}.parquet")
+            if comb is not None:
+                pq.write_table(pa.Table.from_pandas(comb, preserve_index=False),
+                               split_dir / f"comb-{args.tag}{index:05d}.parquet")
             stream.write(json.dumps(info) + "\n")
             stream.flush()
             print(json.dumps(info), flush=True)
