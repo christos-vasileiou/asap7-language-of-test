@@ -185,7 +185,8 @@ def mapped(b: Bench, top: str, sequential: bool) -> tuple[str, dict]:
 
 def reference(b: Bench, top: str, sequential: bool) -> str:
     """The same circuit in Verilog primitives and plain registers, for Formality. The register
-    is the Q net itself, so Formality names it ``<Q>_reg``, the instance name of the mapped flop."""
+    is the Q net itself, so Formality names it ``<Q>_reg``, the instance name of the mapped flop,
+    and the scan path is described too (see below), so Formality checks both modes."""
     oports = output_ports(b)
     in_set = set(b.inputs)
     in_ports = list(b.inputs) + (["clock", "test_si", "test_se"] if sequential else [])
@@ -202,11 +203,16 @@ def reference(b: Bench, top: str, sequential: bool) -> str:
         lines.append(f"  reg {_wrap_list(sorted(regs))};")
     for k, (out, fn, args) in enumerate(b.gates):
         lines.append(f"  {PRIM[fn]} g{k} ({out}, {', '.join(args)});")
+    # Each register loads its D input, or in shift mode (test_se) the previous stage of the
+    # chain. The mapped scan flops shift their QN, the inverted state, so stage k loads the
+    # inverse of stage k-1. With the scan path in both designs every state can be loaded,
+    # which is the full-scan assumption, and Formality finds no constant registers.
+    prev = "test_si"
     for q, d in b.dffs:
-        lines.append(f"  always @(posedge clock) {q} <= {d};")
+        lines.append(f"  always @(posedge clock) {q} <= test_se ? {prev} : {d};")
+        prev = f"~{q}"
     if sequential:
-        # The mapped netlist drives test_so from the last flop's QN, the inverted state.
-        lines.append(f"  assign test_so = ~{b.dffs[-1][0]};" if b.dffs else "  assign test_so = test_si;")
+        lines.append(f"  assign test_so = {prev};" if b.dffs else "  assign test_so = test_si;")
     for p, o in oports:
         if p != o:
             lines.append(f"  assign {p} = {o};")

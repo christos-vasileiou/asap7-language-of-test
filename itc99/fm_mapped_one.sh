@@ -10,10 +10,11 @@ W3=/work/cxv200006/transformers_atpg/work3
 LIBDB=/work/cxv200006/transformers_atpg/data_preprocessing/lib/asap7sc7p5t_28/DB
 export DBS="$LIBDB/asap7sc7p5t_AO_RVT_TT_ccs_211120.db $LIBDB/asap7sc7p5t_OA_RVT_TT_ccs_211120.db $LIBDB/asap7sc7p5t_INVBUF_RVT_TT_ccs_211120.db $LIBDB/asap7sc7p5t_SIMPLE_RVT_TT_ccs_211120.db $W3/scan_lib/asap7sc7p5t_SEQ_RVT_TT_ccs_220123_scan.db"
 seq=$(python3 -c "import json;print(json.load(open('$d/results/${top}_info.json'))['sequential_cell_count'])")
-consts=(); [ "$seq" -gt 0 ] && consts=(FM_IMPL_CONSTANTS=test_se=0)
+# The reference describes the scan path (bench_map.reference), so test_se stays free in both designs.
+consts=()
 cd "$d"; rm -rf "$d/FM_WORK"; mkdir -p "$d/FM_WORK"
 t0=$(date +%s)
-env "${consts[@]}" RTL_PATH=$d DESIGN=$top SYNTHESIZED_FILE=$d/results/$top.v JSON_FILE=$d/results/${top}_info.json \
+env ${consts[@]+"${consts[@]}"} RTL_PATH=$d DESIGN=$top SYNTHESIZED_FILE=$d/results/$top.v JSON_FILE=$d/results/${top}_info.json \
     timeout "${FM_TIMEOUT:-36000}" fm_shell -work_path "$d/FM_WORK" -file "$DP/scripts/formality.tcl" \
     > "$d/formality_stdout.log" 2>&1 < /dev/null
 fm_rc=$?
