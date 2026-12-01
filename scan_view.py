@@ -141,8 +141,12 @@ def cut_view(scan_netlist: str, scan_cells: list[dict], clock_ports: list[str]) 
     for k, c in enumerate(sorted(scan_cells, key=lambda c: c["tmax_index"])):
         view.ppi[f"{PPI}{k}"] = c["QN"]
         view.ppo[f"{PPO}{k}"] = c["D"]
+    # One pass over the netlist finds every synthetic name it already uses, with the
+    # same match rule as a search per name. A search per name took about 2 hours on
+    # b19 (6,642 flops, 30 MB of netlist), on every parse.
+    used = set(re.findall(rf"(?<![\w$\\])(?:{re.escape(PPI)}|{re.escape(PPO)})\d+(?![\w$])", scan_netlist))
     for name in list(view.ppi) + list(view.ppo):
-        if re.search(rf"(?<![\w$\\]){re.escape(name)}(?![\w$])", scan_netlist):
+        if name in used:
             raise ValueError(f"Synthetic name {name} already used")
     new_ports += list(view.ppi) + list(view.ppo)
     lines.append(f"module {top} ( {', '.join(new_ports)} );")
